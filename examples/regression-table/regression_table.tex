@@ -1,0 +1,32 @@
+\begin{table}[!htbp] \centering
+  \caption{Validation accuracy across training runs}
+\begin{tabular}{@{\extracolsep{5pt}}lcc}
+\\[-1.8ex]\hline
+\hline \\[-1.8ex]
+& \multicolumn{2}{c}{\textit{Dependent variable: Validation accuracy (percentage points)}} \
+\cr \cline{2-3}
+\\[-1.8ex] & \multicolumn{1}{c}{Baseline} & \multicolumn{1}{c}{Expanded}  \\
+\\[-1.8ex] & (1) & (2) \\
+\hline \\[-1.8ex]
+ Training examples (thousands) & 0.16$^{***}$ & 0.17$^{***}$ \\
+& (0.02) & (0.01) \\
+ Augmentation enabled & 0.84$^{}$ & 0.90$^{**}$ \\
+& (0.59) & (0.44) \\
+ Training epochs & & 0.28$^{***}$ \\
+& & (0.04) \\
+ Wide model & & 1.92$^{***}$ \\
+& & (0.45) \\
+ Intercept & 74.88$^{***}$ & 69.78$^{***}$ \\
+& (0.77) & (0.90) \\
+\hline \\[-1.8ex]
+ Observations & 72 & 72 \\
+ $R^2$ & 0.56 & 0.76 \\
+ Adjusted $R^2$ & 0.55 & 0.75 \\
+ Residual Std. Error & 2.50 & 1.86 \\
+ F Statistic & 43.82$^{***}$ & 53.68$^{***}$ \\
+\hline
+\hline \\[-1.8ex]
+\textit{Note:} & \multicolumn{2}{r}{$^{*}$p$<$0.1; $^{**}$p$<$0.05; $^{***}$p$<$0.01} \\
+\multicolumn{3}{r}\textit{Illustrative synthetic data.} \\
+\end{tabular}
+\end{table}

@@ -292,6 +292,30 @@ texMini targets ordinary projects that build with real TeX Live, `latexmk`, and 
 - `TEXMINI_TINYTEX_ROOT`: managed TinyTeX directory; defaults to `~/.texmini/TinyTeX`.
 - `TEXMINI_PACKAGE_MAP`: package mapping cache; defaults to `~/.texmini/package-map.json`.
 
+## Examples
+
+### Regression table
+
+A self-contained [regression example](examples/regression-table) keeps synthetic data, model code, a generated [Stargazer](https://github.com/StatsReporting/stargazer) LaTeX table, the document source, and its compiled PDF together. texMini compiles the document after the Python script writes the table.
+
+![Regression table in a PDF compiled by texMini](docs/images/regression-table.png)
+
+See [Regression tables](docs/regression-tables.md) for the build commands and file layout.
+
+### Matplotlib
+
+These previews come from LaTeX PDFs compiled by texMini using two Matplotlib export formats.
+
+**PDF export:** Include a Matplotlib PDF in a document with `\includegraphics`.
+
+![Matplotlib PDF plot included in a texMini document](docs/images/loss-surface.png)
+
+**PGF export:** Let LaTeX render a Matplotlib PGF figure with `\input`.
+
+![Matplotlib PGF plot rendered in a texMini document](docs/images/causal-attention-pgf.png)
+
+See [Using Matplotlib](docs/matplotlib.md) for the commands and source files behind both examples.
+
 ## Development
 
 Changes to automatic recovery and error reporting must follow the [diagnostic responsibility principle](docs/diagnostic-responsibility.md).
