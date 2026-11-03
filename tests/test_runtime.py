@@ -942,6 +942,56 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(runtime.common_texlive_package_for_file("tcrm0700.tfm"), "ec")
         self.assertEqual(runtime.DIRECT_TOOL_PACKAGES["repstopdf"], "epstopdf")
 
+    def test_language_candidates_respect_available_and_nested_project_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "paper.tex"
+            source.write_text("source", encoding="utf-8")
+            local = root / "vendor" / "english.ldf"
+            local.parent.mkdir()
+            local.write_text("local definition", encoding="utf-8")
+            with (
+                patch("texmini.runtime.managed_tool", return_value="kpsewhich"),
+                patch("texmini.runtime.run_command", return_value=SimpleNamespace(
+                    stdout="/runtime/french.ldf\n", returncode=0,
+                )) as lookup,
+            ):
+                missing = runtime.missing_tinytex_source_files(
+                    root, str(source), env={}, source_paths=[source],
+                    source_files=["english.ldf", "french.ldf", "polutonikogreek.ldf"],
+                )
+            self.assertEqual(missing, ["polutonikogreek.ldf"])
+            self.assertEqual(lookup.call_args.args[0],
+                             ["kpsewhich", "french.ldf", "polutonikogreek.ldf"])
+
+
+    def test_babel_aliases_follow_literal_managed_declarations_only(self) -> None:
+        cases = [
+            (r"\BabelDefinitionFile{0}{greek}{}", True, ["greek.ldf"]),
+            (r"\BabelDefinitionFile{1}{ethiop}{}", True, ["ethiop.ldf"]),
+            (r"\BabelDefinitionFile{0}{\chosen}{}", True, []),
+            (r"\BabelDefinitionFile{0}{greek}{}\BabelDefinitionFile{0}{english}{}", True, []),
+            (r"\BabelDefinitionFile{0}{greek}{}", False, []),
+        ]
+        for declaration, managed, expected in cases:
+            with self.subTest(declaration=declaration, managed=managed):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory) / "runtime"
+                    root.mkdir()
+                    loader = (root if managed else Path(directory)) / "babel-polytonicgreek.tex"
+                    loader.write_text(declaration, encoding="utf-8")
+                    with (
+                        patch("texmini.runtime.managed_tool", return_value="kpsewhich"),
+                        patch("texmini.runtime.run_command", return_value=SimpleNamespace(
+                            stdout=str(loader) + "\n", returncode=0,
+                        )),
+                    ):
+                        self.assertEqual(runtime.babel_resource_files(
+                            root, str(Path(directory) / "paper.tex"), ["polytonicgreek.ldf"],
+                            env={}, reporter=runtime.Reporter(),
+                        ), expected)
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -182,15 +182,40 @@ def _tex_file_at(source: str, offset: int) -> str | None:
     return next((file_name for file_name in reversed(inputs) if file_name), None)
 
 
+def _error_message(first_line: str, following: list[str]) -> str:
+    message = first_line.strip()
+    heading = re.fullmatch(r"(?:Package|Class) (\S+) Error:", message)
+    if heading:
+        prefix = f"({heading.group(1)})"
+        for line in following:
+            if not line.startswith(prefix):
+                break
+            message += " " + line[len(prefix):].strip()
+    return message.rstrip(".")
+
+
 def primary_latex_error(
     log_path: Path, tex_file: str, missing_files: list[str]
 ) -> PrimaryError | None:
+    source = _read_log(log_path)
+    file_line = re.search(
+        r"^[ \t]*(.+?\.(?:tex|sty|cls|def|fd|ldf|cfg|ltx))[`'\"]?:(\d+):[ \t]*(?:!\s*)?(.+)$",
+        source or "",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    if file_line:
+        return PrimaryError(
+            _error_message(
+                file_line.group(3), source[file_line.end():].lstrip("\r\n").splitlines(),
+            ),
+            _display_tex_file(file_line.group(1), tex_file),
+            int(file_line.group(2)),
+        )
     if missing_files:
         missing_file = missing_files[0]
         if missing_file.lower().endswith(".tex"):
             missing_file = _display_tex_file(missing_file, tex_file)
         return PrimaryError(f"{missing_file} is missing")
-    source = _read_log(log_path)
     if source is None:
         return None
     missing_input = re.search(
@@ -205,17 +230,6 @@ def primary_latex_error(
         return PrimaryError(
             f"{_display_tex_file(reported_file, tex_file)} is missing"
         )
-    file_line = re.search(
-        r"^[ \t]*(.+?\.tex)[`'\"]?:(\d+):[ \t]*(?:!\s*)?(.+)$",
-        source,
-        re.IGNORECASE | re.MULTILINE,
-    )
-    if file_line:
-        return PrimaryError(
-            file_line.group(3).strip().rstrip("."),
-            _display_tex_file(file_line.group(1), tex_file),
-            int(file_line.group(2)),
-        )
     lines = source.splitlines(keepends=True)
     source_offset = 0
     for index, raw_line in enumerate(lines):
@@ -223,7 +237,7 @@ def primary_latex_error(
         if not line.startswith("! "):
             source_offset += len(raw_line)
             continue
-        message = line[2:].strip().rstrip(".")
+        message = _error_message(line[2:], lines[index + 1:])
         for raw_context in lines[index + 1 : index + 8]:
             context = raw_context.rstrip("\r\n")
             line_match = re.match(r"l\.(\d+)\s", context)

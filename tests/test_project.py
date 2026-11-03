@@ -415,7 +415,7 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(files, ["geometry.sty", "tcrm1000.tfm"])
         self.assertEqual(packages, ["biber"])
 
-    def test_log_requirements_extract_encoding_and_scalable_font_package(self) -> None:
+    def test_log_requirements_extract_encoding_without_guessing_font_package(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "paper.log"
             log.write_text(
@@ -427,7 +427,7 @@ class ProjectTest(unittest.TestCase):
             files, packages = project.tex_log_requirements(log)
 
         self.assertEqual(files, ["8r.enc"])
-        self.assertEqual(packages, ["cm-super"])
+        self.assertEqual(packages, [])
 
     def test_log_requirements_ignore_optional_missing_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -451,6 +451,42 @@ class ProjectTest(unittest.TestCase):
                 patch("pathlib.Path.read_text", side_effect=error),
             ):
                 self.assertEqual(project.tex_log_requirements(log), ([], []))
+
+
+    def test_log_requirements_only_recover_named_runtime_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "paper.log"
+            log.write_text(
+                "No file paper.aux.\nNo file paper.toc.\nNo file chapter.tex.\n"
+                "No file optional.cfg.\nNo file ./local.fd.\n"
+                "No file LGRcmr.fd.\n"
+                "Package babel Error: Unknown option 'english'.\n"
+                "language definition file `english.ldf' was not found.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(project.tex_log_requirements(log), (["lgrcmr.fd", "english.ldf"], []))
+
+    def test_unknown_babel_option_does_not_imply_missing_language_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "paper.log"
+            log.write_text("Package babel Error: Unknown option 'english'.\n", encoding="utf-8")
+            self.assertEqual(project.tex_log_requirements(log), ([], []))
+
+    def test_implicit_language_resources_require_babel_runtime_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "paper.log"
+            log.write_text(
+                "Package babel Error: Unknown option 'english'.\n"
+                "Package babel Error: Unknown option 'polutonikogreek'.\n"
+                "Package babel Error:\nUnknown option `english'.\n"
+                "Package other Error: Unknown option 'french'.\n"
+                "Package babel Warning: Unknown option 'german'.\n"
+                "Package babel Error: Unknown option '../local'.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(project.babel_language_candidates(log),
+                             ["english.ldf", "polutonikogreek.ldf"])
+
 
 
 if __name__ == "__main__":

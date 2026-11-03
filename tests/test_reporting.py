@@ -425,5 +425,38 @@ class ReportingTest(unittest.TestCase):
         self.assertIn("TeX Live package installation failed", errors.getvalue())
 
 
+    def test_first_package_location_precedes_cascading_font_error(self) -> None:
+        for extension in ("sty", "cls", "def", "fd", "ldf", "cfg", "ltx"):
+            with self.subTest(extension=extension), tempfile.TemporaryDirectory() as directory:
+                log = Path(directory) / "paper.log"
+                log.write_text(
+                    f"./runtime/input.{extension}:4380: Package babel Error: Unknown option 'english'.\n"
+                    "No file LGRcmr.fd.\n"
+                    "./paper.tex:51: LaTeX Error: This NFSS system isn't set up properly.\n",
+                    encoding="utf-8",
+                )
+                error = reporting.primary_latex_error(log, "docs/paper.tex", ["LGRcmr.fd"])
+                self.assertEqual(error, model.PrimaryError(
+                    "Package babel Error: Unknown option 'english'",
+                    os.path.normpath(f"docs/runtime/input.{extension}"), 4380,
+                ))
+
+    def test_empty_package_error_heading_preserves_multiline_explanation(self) -> None:
+        for prefix in ("paper.tex:3: ", "! "):
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as directory:
+                log = Path(directory) / "paper.log"
+                log.write_text(
+                    prefix + 'Package example Error: \n'
+                    '(example) The requested resource "Example" cannot be\n'
+                    '(example) found.\n\n'
+                    'For immediate help type H <return>.\n',
+                    encoding="utf-8",
+                )
+                error = reporting.primary_latex_error(log, "paper.tex", [])
+                self.assertEqual(error.message,
+                    'Package example Error: The requested resource "Example" cannot be found')
+
+
+
 if __name__ == "__main__":
     unittest.main()

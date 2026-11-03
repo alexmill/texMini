@@ -37,7 +37,7 @@ Repository = "https://github.com/alexmill/texMini"
 where = ["src"]
 
 [tool.setuptools.package-data]
-texmini = ["runtime_manifest.json", "texmini_latexmkrc"]
+texmini = ["runtime_manifest.json", "font_resources.json", "texmini_latexmkrc"]
 
 [tool.setuptools.dynamic]
 version = { attr = "texmini.__version__" }

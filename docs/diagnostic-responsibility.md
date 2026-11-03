@@ -49,6 +49,96 @@ If ownership is ambiguous, texMini must treat the artifact as project-owned and 
 
 Missing-file detection is allowed to be incomplete. When texMini does not recognize a provisioning signal, the safe fallback is the original TeX diagnostic and complete log. texMini must not speculate about the cause.
 
+NFSS's `No file <name>.fd.` diagnostic identifies a font-definition dependency;
+texMini uses the lowercase filename that NFSS tries first and requires an
+unambiguous TeX Live file mapping before installation. This does not extend
+recovery to generic `No file` messages for auxiliary or project files.
+
+Language support is recoverable when the diagnostic explicitly names a missing
+`.ldf` file and TeX Live identifies its package. An unknown Babel option permits
+a resource probe, but does not authorize installation. texMini follows literal
+`\BabelDefinitionFile` declarations in managed Babel locale loaders to resolve
+language aliases, checks the resulting file against project files and the effective
+TeX search path, and requires an unambiguous TeX Live provider before installation.
+Local loaders and dynamic or ambiguous declarations remain outside this inference.
+An installed locale loader does not itself establish that its language definition
+is installed.
+
+## Supported Dependency Subsystems
+
+### Shared authorization
+
+`src/texmini/recovery.py` contains the shared policy. Discovery supplies immutable
+`DependencyEvidence`: the resource and its kind, why the build requires it, how
+absence was established, ownership, candidate providers, and the provider evidence
+source. `authorize_recovery` returns a `RecoveryPlan` containing only package names
+and rejection reasons. It performs no I/O or installation.
+
+The policy rejects missing requirements, uncertain or project ownership, unproven
+absence, missing or ambiguous providers, unsupported tools, explicit local paths,
+disabled installation, and already-attempted packages. Conflicting evidence for
+one resource cannot be overridden by changing its order. A relative path named
+by a TeX diagnostic may resolve through exact TeX Live metadata; this does not
+authorize replacing a declared project path or a local file with the same name.
+
+Source preflight, diagnostic recovery, language and font discovery, build tools,
+and provisioning the selected engine all use this policy before package
+installation. A request to rerun Biber is a tool requirement, not permission to
+install an already available Biber. Project ownership includes locally present
+runtime files even when source analysis did not discover them as imports; the
+managed runtime itself is excluded from that inventory.
+
+Plans cannot express source edits, engine substitutions, permission changes,
+system installation, or font-map edits. Execution targets the managed runtime;
+the existing bounded retry loop preserves the original build arguments. Verbose
+output includes policy rejection reasons. Initial private-runtime bootstrap and
+the package manager's own update procedure remain runtime-management operations.
+
+The policy checks evidence consistency, not the truth of arbitrary TeX code.
+Discovery functions remain responsible for accurate observations and supported
+resource conventions; both those functions and their policy integration need tests.
+
+### Discovery and execution
+
+Subsystem discovery feeds one provisioning path: identify a resource, establish
+that it is absent and not project-owned, resolve its provider, install into the
+managed runtime, and retry the same build. Explicit missing-file diagnostics
+provide absence evidence directly; inferred resources require a separate lookup.
+Subsystem knowledge belongs in small discovery functions, not package-specific
+installation recipes or an extensible plugin framework.
+
+For pdfTeX font-expansion failures, the recorder can establish which managed
+font metrics were loaded. texMini compares those metrics with the consumed font
+maps and a packaged index of exact upstream metric-to-outline relationships.
+Only an unmapped managed metric can nominate an outline; the ordinary availability
+and TeX Live provider checks must still establish that the outline is missing
+and has one provider. This permits on-demand `cm-super` recovery without installing
+it in advance or treating every font-expansion error as a missing `cm-super` package.
+Existing map entries, external map files, project-owned metrics, and explicit
+project `\pdfmapfile` or `\pdfmapline` commands prevent this inference for the
+affected build or font. An available outline with missing map configuration does
+not authorize reinstallation or automatic map edits.
+
+The resource index is `src/texmini/font_resources.json`; it records source URLs
+and SHA-256 hashes for six upstream CM-Super maps. Its 2,536 exact relationships
+cover T1, TS1, T2A, T2B, T2C, and X2 metrics. Runtime recovery does not download
+or execute these maps. Regenerate the index with
+`uv run python scripts/update_font_resources.py`; changed upstream hashes require
+an explicit review before updating the recorded snapshots.
+
+| Subsystem | Evidence and resources | Boundary |
+| --- | --- | --- |
+| TeX modules and languages | Declared classes/styles, explicit missing files, verified Babel language definitions and aliases | No option rewriting, spelling correction, or interpretation of arbitrary TeX macros. |
+| TeX fonts | Named NFSS definitions, metrics, encodings, and font files | No font substitution or system-font installation. A generic font-expansion failure does not justify installing `cm-super`. |
+| Bibliography styles | Declared or runtime-requested `.bst`, `.bbx`, and `.cbx` files | No replacement bibliography data, citation repair, or style changes. |
+| Build tools | Explicitly required supported TeX Live tools, including Biber and MakeIndex | Tool installation does not authorize shell escape, OS packages, or new build rules. |
+
+A new adapter must describe a subsystem's resource lookup convention and reuse the
+same ownership and provisioning checks. “Installing this package often fixes this
+error” is not sufficient evidence. Preserve the original diagnostic when discovery
+cannot identify a concrete dependency; retain bounded retries and stop when no new
+package can be installed.
+
 ## Prohibited Automatic Actions
 
 texMini must not automatically:
@@ -69,8 +159,11 @@ texMini may tell the user that an explicit external requirement or option is nee
 For an ordinary TeX failure, texMini should provide:
 
 - Clear attribution that TeX or `latexmk` reported the failure.
-- The diagnostic text without changing its meaning.
+- The diagnostic text without changing its meaning, including continuation lines
+  when a package or class places its explanation after an empty error heading.
 - The source file and line when TeX supplies them.
+- The first explicit file/line error, including errors in classes, styles, and
+  other TeX support files, ahead of synthesized missing-file summaries.
 - The complete log path.
 - The underlying subprocess status for failed builds.
 - A note when the failed invocation created or changed a PDF.
@@ -109,7 +202,7 @@ texMini installed the geometry package and retried the same build.
 | Another engine might compile the document | Surface the failure without trying other engines. |
 | `minted` requires shell escape | Require an explicit user option; never enable it automatically. |
 | An operating-system font or executable is missing | State the external requirement without installing or substituting it. |
-| A package rejects its options or configuration | Surface the package diagnostic without interpreting it. |
+| A package rejects its options or configuration | Probe only a supported subsystem resource convention; otherwise surface the diagnostic. |
 
 ## Output-Integrity Policy
 

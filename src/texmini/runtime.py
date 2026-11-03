@@ -15,8 +15,13 @@ from texmini import __version__
 
 from ._trace import span
 from .model import TexMiniError
-from .project import analyze_source_requirements, project_source_files
+from .project import analyze_source_requirements, project_source_files, strip_tex_comments
 from .reporting import Reporter, run_command
+from .recovery import (
+    BUILD_TOOL_PACKAGES as DIRECT_TOOL_PACKAGES,
+    ENGINE_PACKAGES as TINYTEX_ENGINE_PACKAGES,
+    DependencyEvidence, authorize_recovery,
+)
 
 if TYPE_CHECKING:
     import tarfile
@@ -24,15 +29,6 @@ if TYPE_CHECKING:
 
 TINYTEX_RELEASE_BASE = "https://github.com/rstudio/tinytex-releases/releases/download"
 RUNTIME_METADATA = ".texmini-runtime.json"
-TINYTEX_ENGINE_PACKAGES = {"xelatex": "xetex"}
-DIRECT_TOOL_PACKAGES = {
-    "biber": "biber",
-    "bibtex": "bibtex",
-    "makeglossaries": "glossaries",
-    "makeindex": "makeindex",
-    "repstopdf": "epstopdf",
-    "xindy": "xindy",
-}
 TLMGR_SEARCH_CHUNK_FILES = 32
 TLMGR_SEARCH_PATTERN_CHARACTERS = 4000
 LAYOUT_HOOK_TINYTEX_VERSIONS = frozenset({"2026.08"})
@@ -630,6 +626,40 @@ def missing_tinytex_source_files(
     return [file_name for file_name in search_files if file_name not in found_files]
 
 
+def babel_resource_files(
+    root: Path,
+    tex_file: str,
+    candidates: list[str],
+    *,
+    env: dict[str, str],
+    reporter: Reporter,
+) -> list[str]:
+    loaders = {f"babel-{Path(name).stem.lower()}.tex": name for name in candidates}
+    result = run_command(
+        [managed_tool(root, "kpsewhich"), *loaders],
+        env=env, reporter=reporter, cwd=Path(tex_file).resolve().parent,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
+    )
+    found = {Path(line).name: Path(line) for line in result.stdout.splitlines() if line}
+    resources: list[str] = []
+    for loader, candidate in loaders.items():
+        path = found.get(loader)
+        if path is None:
+            resources.append(candidate)
+            continue
+        if not path.resolve().is_relative_to(root.resolve()):
+            continue
+        source = strip_tex_comments(path.read_text(encoding="utf-8", errors="replace"))
+        # Babel's literal declaration is authoritative for aliases. Dynamic or
+        # ambiguous declarations require TeX interpretation and remain untouched.
+        names = re.findall(
+            r"\\BabelDefinitionFile\s*\{[01]\}\s*\{([A-Za-z][A-Za-z0-9-]*)\}", source,
+        )
+        if len(names) == 1:
+            resources.append(f"{names[0]}.ldf")
+    return list(dict.fromkeys(resources))
+
+
 def is_explicit_local_reference(file_name: str) -> bool:
     normalized = file_name.replace("\\", "/")
     return (
@@ -884,8 +914,14 @@ def ensure_tinytex_engine(
             f"Error: TinyTeX does not provide {engine} at {root}. "
             f"Delete {root} and run texmini install-tinytex to recreate it."
         )
+    plan = authorize_recovery([
+        DependencyEvidence(engine, "tool", "selected engine", "lookup", "managed",
+                           (package,), "supported-tool"),
+    ], auto_install=True)
+    if not plan.packages:
+        raise TexMiniError(f"Error: Recovery was not authorized for {engine}.")
     reporter.status(f"Installing the {engine} engine...")
-    result = install_tinytex_packages(root, [package], env, reporter)
+    result = install_tinytex_packages(root, list(plan.packages), env, reporter)
     if result.returncode != 0:
         raise TexMiniError(f"Error: TinyTeX could not install the {engine} engine.")
     if managed_executable(root, engine) is None:

@@ -10,6 +10,10 @@ from pathlib import Path
 from time import monotonic
 
 from ._trace import span
+from .fonts import scalable_font_candidates
+from .recovery import (
+    DependencyEvidence, RecoveryPlan, authorize_recovery, MANAGED_FILE_EXTENSIONS,
+)
 from .model import (
     ENGINE_ARGS,
     MAX_INSTALL_ROUNDS,
@@ -24,6 +28,7 @@ from .model import (
 from .project import (
     analyze_source_requirements,
     check_bibliography,
+    babel_language_candidates,
     resolve_engine,
     tex_log_requirements,
 )
@@ -39,6 +44,7 @@ from .reporting import (
 )
 from .runtime import (
     DIRECT_TOOL_PACKAGES,
+    babel_resource_files,
     ensure_tinytex_engine,
     executable_on_path_with_env,
     install_tinytex_packages,
@@ -515,6 +521,56 @@ def resolve_layout_and_snapshot(
     return layout, pdf_snapshot(layout.pdf_path)
 
 
+def _dependency_plan(
+    root: Path, files: dict[str, tuple[str, str]], resolved: dict[str, str],
+    project_owned: set[str], tools: list[str], *, auto_install: bool,
+    attempted: set[str], reporter: Reporter,
+) -> RecoveryPlan:
+    evidence = [
+        DependencyEvidence(
+            name, "file", requirement, absence,
+            "project" if (
+                name in project_owned
+                or Path(name.replace("\\", "/")).name in project_owned
+            ) else "managed",
+            (resolved[name],) if name in resolved else (), "texlive-file-index",
+        )
+        for name, (requirement, absence) in files.items()
+    ]
+    evidence.extend(
+        DependencyEvidence(
+            tool, "tool", "declared or runtime-requested build tool",
+            "lookup" if managed_executable(root, tool) is None else None,
+            "managed", (DIRECT_TOOL_PACKAGES[tool],) if tool in DIRECT_TOOL_PACKAGES else (),
+            "supported-tool",
+        )
+        for tool in dict.fromkeys(tools)
+    )
+    plan = authorize_recovery(evidence, auto_install=auto_install, attempted=attempted)
+    if reporter.verbose:
+        for resource, reason in plan.rejected:
+            reporter.status(f"Recovery not authorized for {resource}: {reason}.")
+    return plan
+
+
+def _local_runtime_names(tex_file: str, managed_root: Path) -> set[str]:
+    source_directory = Path(tex_file).resolve().parent
+    project_root = Path.cwd().resolve()
+    if not source_directory.is_relative_to(project_root):
+        project_root = source_directory
+    local_names: set[str] = set()
+    managed_root = managed_root.resolve()
+    for directory, children, names in os.walk(project_root):
+        if Path(directory).resolve().is_relative_to(managed_root):
+            children[:] = []
+            continue
+        local_names.update(
+            name for name in names
+            if Path(name).suffix.lower() in MANAGED_FILE_EXTENSIONS
+        )
+    return local_names
+
+
 def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
     root = tinytex_root()
     install_tinytex_runtime(root, reporter)
@@ -543,8 +599,9 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
     } | {
         path.name
         for path in requirements.sources
-        if path.suffix.lower() in {".sty", ".cls", ".bst", ".bbx", ".cbx"}
+        if path.suffix.lower() in {".sty", ".cls", ".bst", ".bbx", ".cbx", ".fd", ".ldf"}
     }
+    project_owned_files.update(_local_runtime_names(request.tex_file, root))
     if (
         "repstopdf" in requirements.tools
         and executable_on_path_with_env("gs", env) is None
@@ -578,7 +635,6 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
         for tool in requirements.tools
         if managed_executable(root, tool) is None
     ]
-    source_direct_packages = [DIRECT_TOOL_PACKAGES[tool] for tool in missing_tools]
     attempted_packages: set[str] = set()
     install_rounds = 0
 
@@ -604,16 +660,19 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             project_scan_complete=True,
             reporter=reporter,
         )
-        if source_missing or source_direct_packages:
+        if source_missing or missing_tools:
             reporter.status(f"Analyzing {request.tex_file}...")
         source_resolved = (
             resolve_tinytex_packages(root, source_missing, env=env, reporter=reporter)
             if source_missing
             else {}
         )
-        initial_packages = sorted(
-            set(source_resolved.values()) | set(source_direct_packages)
+        initial_plan = _dependency_plan(
+            root, {name: ("source declaration", "lookup") for name in source_missing},
+            source_resolved, project_owned_files, list(requirements.tools),
+            auto_install=request.auto_install, attempted=attempted_packages, reporter=reporter,
         )
+        initial_packages = list(initial_plan.packages)
         show_resolution_mappings(source_resolved, reporter)
         if initial_packages:
             noun = "package" if len(initial_packages) == 1 else "packages"
@@ -702,7 +761,39 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
     last_unmapped_files: list[str] = []
 
     while result.returncode != 0:
-        missing_files, log_direct_packages = tex_log_requirements(layout.log_path)
+        missing_files, log_tools = tex_log_requirements(layout.log_path)
+        file_evidence = {
+            name: ("TeX missing-file diagnostic", "diagnostic") for name in missing_files
+        }
+        if request.engine == "pdflatex":
+            font_candidates = scalable_font_candidates(
+                root, layout.log_path,
+                layout.aux_dir / f"{layout.jobname}.fls", requirements.sources,
+            )
+            if font_candidates:
+                for file_name in missing_tinytex_source_files(
+                    root, request.tex_file, source_files=font_candidates,
+                    env=env, source_paths=requirements.sources, reporter=reporter,
+                ):
+                    file_evidence[file_name] = (
+                        "recorded metric and upstream outline mapping", "lookup",
+                    )
+                    if file_name not in missing_files:
+                        missing_files.append(file_name)
+        candidates = babel_language_candidates(layout.log_path)
+        if candidates:
+            candidates = babel_resource_files(
+                root, request.tex_file, candidates, env=env, reporter=reporter,
+            )
+            for file_name in missing_tinytex_source_files(
+                root, request.tex_file, source_files=candidates,
+                env=env, source_paths=requirements.sources, reporter=reporter,
+            ):
+                file_evidence[file_name] = (
+                    "Babel runtime request and language definition", "lookup",
+                )
+                if file_name not in missing_files:
+                    missing_files.append(file_name)
         for missing_file in missing_tinytex_source_files(
             root,
             request.tex_file,
@@ -712,15 +803,18 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             project_scan_complete=True,
             reporter=reporter,
         ):
+            file_evidence[missing_file] = ("source declaration", "lookup")
             if missing_file not in missing_files:
                 missing_files.append(missing_file)
-        direct_packages = [*log_direct_packages, *source_direct_packages]
+        requested_tools = [*log_tools, *requirements.tools]
         last_missing_files = missing_files
 
         if not request.auto_install:
             failure_kind = (
                 FailureKind.DISABLED
-                if missing_files or direct_packages
+                if missing_files or any(
+                    managed_executable(root, tool) is None for tool in requested_tools
+                )
                 else FailureKind.ORDINARY
             )
             break
@@ -741,11 +835,11 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
         last_unmapped_files = [
             file_name for file_name in missing_files if file_name not in resolved
         ]
-        packages = sorted(
-            package
-            for package in set(resolved.values()) | set(direct_packages)
-            if package not in attempted_packages
+        plan = _dependency_plan(
+            root, file_evidence, resolved, project_owned_files, requested_tools,
+            auto_install=request.auto_install, attempted=attempted_packages, reporter=reporter,
         )
+        packages = list(plan.packages)
         if not packages:
             if last_unmapped_files:
                 failure_kind = FailureKind.UNMAPPED

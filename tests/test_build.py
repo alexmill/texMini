@@ -894,7 +894,7 @@ Latexmk: Base name of generated files:
             root = self._managed_root(directory)
             Path(directory, "paper.tex").write_text("source", encoding="utf-8")
             Path(directory, "paper.log").write_text(
-                "pdfTeX error (font expansion): auto expansion is only possible with scalable fonts\n",
+                "Package biblatex Warning: Please (re)run Biber\n",
                 encoding="utf-8",
             )
             Path(directory, "paper.pdf").write_text("pdf", encoding="utf-8")
@@ -932,7 +932,7 @@ Latexmk: Base name of generated files:
 
         self.assertEqual(outcome.returncode, 0)
         self.assertIn("package-install round 1 of 20", output.getvalue())
-        self.assertIn("cm-super", output.getvalue())
+        self.assertIn("biber", output.getvalue())
 
     def test_backend_stops_at_twenty_install_rounds(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

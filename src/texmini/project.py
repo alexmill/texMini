@@ -7,7 +7,7 @@ from .model import ENGINE_ARGS, SourceRequirements, TexMiniError
 from .reporting import Reporter
 
 
-MISSING_FILE_EXTENSIONS = "sty|cls|bst|bbx|cbx|def|fd|map|tfm|pfb|otf|ttf|enc|cfg"
+MISSING_FILE_EXTENSIONS = "sty|cls|bst|bbx|cbx|def|fd|ldf|map|tfm|pfb|otf|ttf|enc|cfg"
 
 _missing_file_patterns: list[re.Pattern[str]] | None = None
 _biblatex_style_patterns: tuple[re.Pattern[str], re.Pattern[str]] | None = None
@@ -65,8 +65,10 @@ def missing_file_patterns() -> list[re.Pattern[str]]:
     global _missing_file_patterns
     if _missing_file_patterns is None:
         _missing_file_patterns = [
+            # NFSS reports absent font definitions without the usual LaTeX error wrapper.
+            re.compile(r"^No file ([A-Za-z0-9_-]+\.fd)\.$", re.MULTILINE),
             re.compile(
-                rf"File\s+[`'\"]([^`'\"]+\.({MISSING_FILE_EXTENSIONS}))['\"]\s+not found",
+                rf"File\s+[`'\"]([^`'\"]+\.({MISSING_FILE_EXTENSIONS}))['\"]\s+(?:was\s+)?not found",
                 re.IGNORECASE,
             ),
             re.compile(
@@ -201,6 +203,8 @@ def _project_source_inventory(tex_file: str) -> tuple[list[Path], list[Path]]:
                         ".bst",
                         ".bbx",
                         ".cbx",
+                        ".fd",
+                        ".ldf",
                     }:
                         continue
                     project_index.setdefault(file_name, []).append(
@@ -557,7 +561,11 @@ def _tex_log_requirements(log_path: Path) -> tuple[list[str], list[str]]:
             line = source[line_start : None if line_end == -1 else line_end]
             if " info:" in line.lower() or "skipping" in line.lower():
                 continue
-            add_missing_file(match.group(1))
+            missing_file = match.group(1)
+            if line.startswith("No file ") and missing_file.endswith(".fd"):
+                # NFSS first looks up the lowercase name, but prints its mixed-case fallback.
+                missing_file = missing_file.lower()
+            add_missing_file(missing_file)
 
     context_pattern, error_pattern = biblatex_style_patterns()
     biblatex_context: dict[str, str] = {}
@@ -578,23 +586,34 @@ def _tex_log_requirements(log_path: Path) -> tuple[list[str], list[str]]:
         else:
             add_missing_file(f"{style}.bbx")
             add_missing_file(f"{style}.cbx")
-    direct_packages = (
+    required_tools = (
         ["biber"]
         if "Package biblatex Warning:" in source and "Please (re)run Biber" in source
         else []
     )
-    if re.search(
-        r"font expansion\):\s*auto expansion is only possible with scalable fonts",
-        source,
-        re.IGNORECASE,
-    ):
-        direct_packages.append("cm-super")
-    return found, direct_packages
+    return found, required_tools
 
 
 def tex_log_requirements(log_path: Path) -> tuple[list[str], list[str]]:
     with span("log_requirement_parse") as trace:
-        files, packages = _tex_log_requirements(log_path)
+        files, tools = _tex_log_requirements(log_path)
         trace["missing_file_count"] = len(files)
-        trace["direct_package_count"] = len(packages)
-        return files, packages
+        trace["required_tool_count"] = len(tools)
+        return files, tools
+
+
+def babel_language_candidates(log_path: Path) -> list[str]:
+    try:
+        source = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+
+    # An option error permits probing the language definition, not guessing a
+    # package. Modern Babel locale loaders can themselves require this file.
+    return [
+        f"{name}.ldf"
+        for name in dict.fromkeys(re.findall(
+            r"Package babel Error:\s+Unknown option ['`]([A-Za-z][A-Za-z0-9-]*)'",
+            source,
+        ))
+    ]
