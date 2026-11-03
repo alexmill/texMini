@@ -35,6 +35,29 @@ texMini keeps a private [TinyTeX](https://yihui.org/tinytex/) runtime under `~/.
 
 It supports pdfLaTeX, LuaLaTeX, XeLaTeX, bibliographies, indices, glossaries, and nomenclatures through `latexmk`. Existing projects keep using ordinary LaTeX; no new document language or project configuration is required.
 
+## What texMini resolves automatically
+
+texMini supplies missing parts of the TeX environment needed to build your document. When it can identify a missing dependency and the TeX Live package that provides it, it installs that package into its private runtime and retries the same build.
+
+- **Classes and packages:** missing document classes, LaTeX packages, and their supporting files available through TeX Live.
+- **Language support:** missing Babel language definitions, including supported language aliases.
+- **TeX fonts:** missing font definitions, metrics, and font files. This includes on-demand CM-Super installation when texMini can establish that the document needs its missing scalable font files.
+- **Bibliographies and other build tools:** missing bibliography and citation styles, plus supported tools such as BibTeX, Biber, MakeIndex, and Xindy when the project requires them.
+
+You do not need to install a separate TeX distribution or choose these packages ahead of time. Downloads happen as needed, and installed packages are reused across projects. Use `--no-install` to compile without adding packages.
+
+### Where it stops
+
+Automatic recovery preserves your source files, selected engine, build options, and permissions. texMini leaves the following decisions to you:
+
+- **Document fixes:** correcting LaTeX syntax, unknown commands, misspelled options, or citation data; supplying missing chapters, images, bibliography files, or local templates.
+- **Build choices:** switching engines, selecting a different font, changing package options, or overriding project-specific font maps and build rules.
+- **External setup:** installing operating-system fonts or programs, such as Ghostscript, and granting shell escape with `--shell-escape`.
+
+An error that *might* be fixed by installing a package is not enough. texMini leaves uncertain dependencies and project-owned files alone. It keeps retrying while it can identify another missing dependency to install; when no further automatic recovery is justified, it stops and shows the TeX error and log location.
+
+A generated PDF is not always a complete build: missing characters or unresolved citations or references produce a nonzero exit status, with the PDF and logs retained for inspection.
+
 ## Requirements and disk use
 
 - **All platforms:** [uv](https://docs.astral.sh/uv/) and internet access while texMini downloads its runtime or missing packages.
@@ -56,8 +79,8 @@ causes texMini to:
 1. Select `paper.tex`, or find the unique top-level `.tex` file that declares a document class.
 2. Recursively check local inputs, classes, and packages for required TeX files and build tools.
 3. Install the private TinyTeX runtime if it does not exist.
-4. Compile with managed `latexmk` and pdfLaTeX.
-5. Read a failed build for missing TeX files, resolve their TeX Live packages, and install them together.
+4. Compile with managed `latexmk` and the selected engine, using pdfLaTeX by default.
+5. Check failed builds for identifiable missing dependencies, install their TeX Live packages, and retry without changing the document or build options.
 6. Continue installing and retrying while each round discovers a new package, with a 20-round safety ceiling.
 7. Write the PDF to the effective `latexmk` output location and retain incremental build state by default.
 
@@ -119,7 +142,7 @@ texMini distinguishes the usual bibliography workflows and installs the required
 - `\bibliography`, `\bibliographystyle`, and `natbib` use BibTeX.
 - BibLaTeX uses Biber by default.
 - BibLaTeX with `backend=bibtex` uses BibTeX.
-- Missing local or TeX Live bibliography styles are resolved before a retry.
+- Missing TeX Live bibliography styles can be installed automatically. Missing project-local styles and bibliography data must be supplied by the project.
 
 A traditional BibTeX document needs no special texMini option:
 
@@ -236,7 +259,7 @@ A conventional TeX installation offers broad compatibility, but asks you to inst
 texMini combines conventional TeX compatibility with a disposable and portable command-line experience:
 
 - **Use the project you already have.** Build ordinary `.tex` files with TeX Live and `latexmk`.
-- **Install only what the document needs.** Missing classes, packages, fonts, bibliography styles, and Biber are resolved and installed automatically.
+- **Install only what the document needs.** Automatically resolve identifiable missing TeX Live classes, packages, language support, fonts, bibliography styles, and supported build tools.
 - **Keep TeX contained.** The managed runtime stays under `~/.texmini`.
 - **Remove it cleanly.** Delete the managed directory; there is no system-wide installation to unwind.
 
@@ -257,7 +280,7 @@ texMini combines conventional TeX compatibility with a disposable and portable c
 Each texMini release packages a manifest that pins the TinyTeX release, official platform filenames, and SHA-256 digests. Use an exact texMini version when the bootstrap baseline must remain fixed:
 
 ```bash
-uvx texmini==0.6.0 paper.tex
+uvx texmini==0.6.3 paper.tex
 ```
 
 Adaptive packages are installed from the live TeX Live repository by upstream `tlmgr`. Their revisions can change over time, so this release does not promise identical grown runtimes or bit-for-bit identical PDFs. texMini does not silently replace an existing managed runtime, even when it was created by an older texMini version, because that directory is user state and may contain additional packages.
