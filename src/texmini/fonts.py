@@ -43,9 +43,15 @@ def detect_system_font_leaks(
     recorder_path: Path,
     log_path: Path,
     project_root: Path | None = None,
+    extra_roots: Iterable[Path] = (),
 ) -> list[str]:
-    """Return sorted font paths loaded outside the managed runtime and project tree."""
+    """Return sorted font paths loaded outside the managed runtime and project tree.
+
+    ``extra_roots`` names further managed locations, such as the shared runtime
+    and package store that an isolated locked view links into.
+    """
     allowed_roots: list[Path] = [root.resolve()]
+    allowed_roots.extend(Path(path).resolve() for path in extra_roots)
     if project_root is not None:
         allowed_roots.append(project_root.resolve())
     allowed = tuple(allowed_roots)

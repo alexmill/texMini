@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
@@ -17,7 +18,7 @@ from unittest.mock import patch
 from urllib.response import addinfourl
 
 from scripts import sync_tlnet_snapshot
-from texmini import __version__, _download, build, cli, fonts, lockfile, model, reporting, runtime
+from texmini import __version__, _download, build, cli, fonts, lockfile, model, reporting, runtime, view
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,6 +45,7 @@ def _write_fake_managed_runtime(
     tlpdb_sha256: str | None = None,
     packages: dict[str, tuple[int, list[str]]] | None = None,
     extra_tools: tuple[str, ...] = (),
+    baseline: bool = True,
 ) -> None:
     binary = root / "bin" / "test"
     binary.mkdir(parents=True, exist_ok=True)
@@ -81,8 +83,16 @@ def _write_fake_managed_runtime(
     if packages is not None:
         tlpdb_file = root / "tlpkg" / "texlive.tlpdb"
         tlpdb_file.parent.mkdir(parents=True, exist_ok=True)
+        tool_files = sorted(
+            path.relative_to(root).as_posix() for path in binary.iterdir()
+        )
         stanzas: list[str] = [
-            "name 00texlive.config\ncategory TLCore\nrevision 70000\n"
+            "name 00texlive.config\ncategory TLCore\nrevision 70000\n",
+            "name 00texlive.installation\ncategory TLCore\n",
+            # The fake TeX tools are part of the fake TinyTeX baseline.
+            "name zz-fake-tools\ncategory TLCore\nrevision 1\n"
+            f"binfiles size={len(tool_files)}\n"
+            + "".join(f" {rel}\n" for rel in tool_files),
         ]
         for pkg_name, (revision, runfiles) in sorted(packages.items()):
             lines = [f"name {pkg_name}", "category Package", f"revision {revision}"]
@@ -95,6 +105,71 @@ def _write_fake_managed_runtime(
                     full.write_text(f"% {pkg_name}\n", encoding="utf-8")
             stanzas.append("\n".join(lines) + "\n")
         tlpdb_file.write_text("\n".join(stanzas), encoding="utf-8")
+        if baseline:
+            # Mirror install_tinytex_runtime: record the pristine baseline that
+            # isolated --locked views are composed from.
+            view.capture_baseline(root, root / view.BASELINE_DIR_NAME, "darwin")
+
+
+def _container(name: str, files: dict[str, bytes], relocated: bool = True) -> bytes:
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=payload, mode="w:xz") as archive:
+        for rel, content in sorted(files.items()):
+            info = tarfile.TarInfo(rel)
+            info.size = len(content)
+            info.mode = 0o644
+            archive.addfile(info, io.BytesIO(content))
+        tlpobj = f"name {name}\n".encode()
+        info = tarfile.TarInfo(f"tlpkg/tlpobj/{name}.tlpobj")
+        info.size = len(tlpobj)
+        archive.addfile(info, io.BytesIO(tlpobj))
+    return payload.getvalue()
+
+
+def _write_fake_snapshot(
+    tlnet: Path,
+    packages: dict[str, tuple],
+) -> str:
+    """Write a loopback-served tlnet snapshot; return its pinned tlpdb SHA-256.
+
+    Each package maps to ``(revision, {texmf-dist-relative path: bytes})`` and an
+    optional tuple of execute directives.
+    """
+    (tlnet / "archive").mkdir(parents=True, exist_ok=True)
+    (tlnet / "tlpkg").mkdir(parents=True, exist_ok=True)
+    stanzas = ["name 00texlive.config\ncategory TLCore\nrevision 70000\n"]
+    for name, spec in sorted(packages.items()):
+        revision, files = spec[0], spec[1]
+        executes = spec[2] if len(spec) > 2 else ()
+        container = _container(name, files)
+        (tlnet / "archive" / f"{name}.tar.xz").write_bytes(container)
+        lines = [
+            f"name {name}", "category Package", f"revision {revision}", "relocated 1",
+            f"containersize {len(container)}",
+            f"containerchecksum {hashlib.sha512(container).hexdigest()}",
+            *(f"execute {execute}" for execute in executes),
+            f"runfiles size={len(files)}",
+            *(f" RELOC/{rel}" for rel in sorted(files)),
+        ]
+        stanzas.append("\n".join(lines) + "\n")
+    compressed = lzma.compress("\n".join(stanzas).encode("utf-8"))
+    (tlnet / "tlpkg" / "texlive.tlpdb.xz").write_bytes(compressed)
+    return hashlib.sha256(compressed).hexdigest()
+
+
+def _tree_digest(root: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            digest.update(f"L {rel} {os.readlink(path)}\n".encode())
+        elif path.is_file():
+            stat_result = path.stat()
+            digest.update(f"F {rel} {stat_result.st_mtime_ns} ".encode())
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        else:
+            digest.update(f"D {rel}\n".encode())
+    return digest.hexdigest()
 
 
 class PinnedSnapshotMirrorTest(unittest.TestCase):
@@ -433,14 +508,16 @@ class LockfileWorkflowTest(unittest.TestCase):
                 [("amsmath", 70654), ("biber", 71000), ("geometry", 54080)],
             )
 
-    def test_locked_build_performs_single_batched_install_and_verifies_tlpdb(self) -> None:
+    def test_locked_build_fetches_locked_packages_into_store_without_tlmgr(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             mirror_dir = Path(directory) / "mirror"
-            tlpdb_file = mirror_dir / "tlnet" / "tlpkg" / "texlive.tlpdb.xz"
-            tlpdb_file.parent.mkdir(parents=True)
-            tlpdb_bytes = b"pinned-tlpdb-bytes"
-            tlpdb_file.write_bytes(tlpdb_bytes)
-            tlpdb_sha = hashlib.sha256(tlpdb_bytes).hexdigest()
+            tlpdb_sha = _write_fake_snapshot(
+                mirror_dir / "tlnet",
+                {
+                    "amsmath": (70654, {"tex/latex/amsmath/amsmath.sty": b"% amsmath\n"}),
+                    "geometry": (54080, {"tex/latex/geometry/geometry.sty": b"% geometry\n"}),
+                },
+            )
 
             project_dir = Path(directory) / "paper"
             project_dir.mkdir()
@@ -448,13 +525,14 @@ class LockfileWorkflowTest(unittest.TestCase):
             source.write_text("\\documentclass{article}\n\\usepackage{amsmath,geometry}\n", encoding="utf-8")
 
             root = Path(directory) / "runtime" / "TinyTeX"
-            # Fresh runtime has neither amsmath nor geometry yet.
+            # Fresh runtime baseline has neither amsmath nor geometry.
             _write_fake_managed_runtime(
                 root,
                 snapshot_id="tl-2026.08",
                 tlpdb_sha256=tlpdb_sha,
                 packages={},
             )
+            shared_before = _tree_digest(root)
 
             with _offline_tlnet(mirror_dir) as server:
                 lock = model.ProjectLock(
@@ -474,24 +552,10 @@ class LockfileWorkflowTest(unittest.TestCase):
                 with patch.dict(os.environ, {"TEXMINI_ALLOW_LOCAL_HTTP": "1"}):
                     lockfile.write_lockfile(project_dir / "texmini.lock", lock)
 
-                tlmgr_calls: list[list[str]] = []
+                compiled_roots: list[Path] = []
 
-                def fake_tlmgr_run(args, **kwargs):
-                    tlmgr_calls.append(list(args))
-                    # Simulate tlmgr installing both locked packages at exact locked revisions.
-                    _write_fake_managed_runtime(
-                        root,
-                        snapshot_id="tl-2026.08",
-                        repository=server.url,
-                        tlpdb_sha256=tlpdb_sha,
-                        packages={
-                            "amsmath": (70654, ["texmf-dist/tex/latex/amsmath/amsmath.sty"]),
-                            "geometry": (54080, ["texmf-dist/tex/latex/geometry/geometry.sty"]),
-                        },
-                    )
-                    return SimpleNamespace(returncode=0, stdout="installed")
-
-                def fake_compile(*_args, **_kwargs):
+                def fake_compile(_engine, _args, compile_root, **_kwargs):
+                    compiled_roots.append(Path(compile_root))
                     (project_dir / "main.pdf").write_bytes(b"%PDF-1.5\nlocked\n")
                     (project_dir / "main.log").write_text("ok\n", encoding="utf-8")
                     return SimpleNamespace(returncode=0, stdout="")
@@ -499,40 +563,62 @@ class LockfileWorkflowTest(unittest.TestCase):
                 previous = Path.cwd()
                 try:
                     os.chdir(project_dir)
-                    with (
-                        patch.dict(
-                            os.environ,
-                            {
-                                "TEXMINI_TINYTEX_ROOT": str(root),
-                                "TEXMINI_ALLOW_LOCAL_HTTP": "1",
-                            },
-                        ),
-                        patch("texmini.runtime.run_command", side_effect=fake_tlmgr_run),
-                        patch(
-                            "texmini.build.resolve_build_layout",
-                            return_value=build.default_build_layout("main.tex"),
-                        ),
-                        patch("texmini.build.runtime_supports_layout_hook", return_value=False),
-                        patch("texmini.build.run_tinytex_compile", side_effect=fake_compile),
-                    ):
-                        outcome = build.run_tinytex_backend(
-                            "pdflatex",
-                            True,
-                            False,
-                            "main.tex",
-                            ["main.tex"],
-                            locked=True,
-                        )
+                    for _ in range(2):
+                        with (
+                            patch.dict(
+                                os.environ,
+                                {
+                                    "TEXMINI_TINYTEX_ROOT": str(root),
+                                    "TEXMINI_ALLOW_LOCAL_HTTP": "1",
+                                },
+                            ),
+                            patch(
+                                "texmini.runtime.run_command",
+                                side_effect=AssertionError("tlmgr must not run"),
+                            ),
+                            patch("texmini.build.install_tinytex_packages") as install,
+                            patch(
+                                "texmini.build.resolve_build_layout",
+                                return_value=build.default_build_layout("main.tex"),
+                            ),
+                            patch("texmini.build.runtime_supports_layout_hook", return_value=False),
+                            patch("texmini.build.run_tinytex_compile", side_effect=fake_compile),
+                        ):
+                            outcome = build.run_tinytex_backend(
+                                "pdflatex",
+                                True,
+                                False,
+                                "main.tex",
+                                ["main.tex"],
+                                locked=True,
+                            )
+                        self.assertEqual(outcome.returncode, 0)
+                        install.assert_not_called()
                 finally:
                     os.chdir(previous)
 
-            self.assertEqual(outcome.returncode, 0)
-            # Single-shot batched install of both packages in one tlmgr call!
-            self.assertEqual(len(tlmgr_calls), 1)
-            self.assertEqual(tlmgr_calls[0][-3:], ["install", "amsmath", "geometry"])
-            self.assertIn("--verify-repo=none", tlmgr_calls[0])
-            self.assertIn("--force", tlmgr_calls[0])
-            self.assertIn("--machine-readable", tlmgr_calls[0])
+            # One verified database download and one batch of verified containers;
+            # the second locked build reuses the store and the view.
+            self.assertEqual(
+                sorted(server.requests),
+                [
+                    "/tlnet/archive/amsmath.tar.xz",
+                    "/tlnet/archive/geometry.tar.xz",
+                    "/tlnet/tlpkg/texlive.tlpdb.xz",
+                ],
+            )
+            self.assertEqual(compiled_roots[0], compiled_roots[1])
+            view_root = compiled_roots[0]
+            self.assertTrue((view_root / "texmf-dist/tex/latex/geometry/geometry.sty").is_file())
+            self.assertTrue((view_root / "texmf-dist/tex/latex/amsmath/amsmath.sty").is_file())
+            self.assertIsNotNone(outcome.runtime_view)
+            store = Path(directory) / "runtime" / "store"
+            self.assertEqual(
+                sorted(path.name.split("-r")[0] for path in store.iterdir()),
+                ["amsmath", "geometry"],
+            )
+            # Locked builds never write to the shared runtime.
+            self.assertEqual(_tree_digest(root), shared_before)
 
     def test_locked_build_fails_on_revision_drift_and_snapshot_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

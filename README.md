@@ -121,13 +121,16 @@ Options:
 
 - `--engine ENGINE`: select `pdflatex` (hermetic default), `lualatex`, or `xelatex`.
 - `--lock`: write or update `texmini.lock` beside the root `.tex` file after a successful build.
-- `--locked`: build strictly from `texmini.lock` (single-shot batched install, revision verification, fail on drift).
+- `--locked`: build strictly from `texmini.lock` in an isolated TeX view (pristine TinyTeX baseline plus exactly the locked packages; fail on drift).
 - `--reproducible` (`--hermetic`): set deterministic PDF timestamps (`SOURCE_DATE_EPOCH`, `FORCE_SOURCE_DATE=1`, `TZ=UTC`) and check for host-environment leaks.
 - `--clean`: remove supported auxiliary files after a successful build.
 - `--watch`: rebuild when project files change without launching a PDF viewer. `-pvc` is an alias.
 - `--shell-escape`: permit the document to run external commands. `-shell-escape` is an alias.
 - `--verbose`: show complete TeX, `latexmk`, Biber, and package-manager output.
 - `--no-install`: do not install missing TeX Live packages.
+- `--offline` (with `--locked`): never use the network; the runtime and locked packages must already be installed.
+- `--bundle PATH` (with `--locked`): take the runtime and locked packages only from a verified [archival bundle](docs/archival-bundles.md); implies `--offline`.
+- `--receipt[=PATH]` (with `--locked --reproducible`): write a [build receipt](docs/ci-verification.md) beside the document.
 - `--version`: print the texMini version.
 
 Arguments not handled by texMini are passed to managed `latexmk`. `-view=none` is accepted with watch mode, but texMini rejects options that would launch or control a viewer.
@@ -296,9 +299,43 @@ On a fresh machine or in CI, reproduce the exact dependency closure in a single 
 texmini --locked --reproducible paper.tex
 ```
 
-- `--locked` verifies the snapshot ID, `tlpdb_sha256`, and exact installed `tlmgr` package revisions, failing cleanly if the document requires an unlocked package or the runtime has drifted.
+- `--locked` verifies the snapshot ID, `tlpdb_sha256`, and exact package revisions, failing cleanly if the document requires an unlocked package or the runtime has drifted.
 - `--reproducible` (alias `--hermetic`) sets `SOURCE_DATE_EPOCH` (the environment value, Git commit timestamp, or `0`), `FORCE_SOURCE_DATE=1`, and `TZ=UTC`. With identical inputs and a fixed epoch, pdfLaTeX can reproduce the same PDF bytes on the same platform. For different operating systems or CPUs, use the [pinned Docker command](#optional-docker). Shell escape and XeLaTeX/LuaLaTeX system fonts outside the managed runtime and project trigger warnings that become errors with `--locked`.
 - Without `--locked`, existing workflows remain backwards compatible and adaptive package installation continues to work as before.
+
+### Isolated locked builds
+
+A `--locked` build never sees packages that other projects installed into the shared runtime. texMini composes a content-addressed TeX view from the pristine TinyTeX baseline (recorded with SHA-256 digests when the runtime is installed) plus exactly the packages in `texmini.lock`, unpacked from SHA-512-verified snapshot archives into an immutable package store. A package missing from the lock therefore fails with a lock-drift error on every machine, not only on a clean CI runner. Locked builds do not write to the shared runtime. They also remove inherited kpathsea variables such as `TEXINPUTS` and `TEXMFHOME`, so host TeX configuration cannot leak in.
+
+Views and the store live in the runtime's state directory (`TEXMINI_STATE_DIR`, or the directory containing the TinyTeX runtime). texMini marks that directory with a `.texmini-state` file and refuses to adopt a non-empty directory it did not create. The cache commands delete only entries texMini wrote there, and never the runtime or its baseline record. Locked builds also read no user or system `latexmkrc`; texMini's own rc file and the project's `latexmkrc` are still applied. Views use symlinks, falling back to hard links and then copies where symlinks are unavailable (`TEXMINI_LINK_MODE=auto|symlink|hardlink|copy`). Views stay immutable; each view's writable runtime cache (LuaLaTeX font caches and a generated `luaotfload.conf`) lives beside them in `<state>/caches/`, and the cache commands count and remove it with the view. Without `shell_escape: true` in the lock, locked builds also reject latexmk arguments that replace the engine command (`-latexoption=`, `-pdflatex=`, `-e`, `-r`, …) and fail if the engine reports unrestricted `\write18`. Manage them with:
+
+```bash
+texmini cache info            # state directories, store size, views
+texmini cache prune --days 30 # drop views unused for 30 days and unreferenced store entries
+texmini cache clean           # drop all views, their runtime caches, store entries, and bundle download caches (the runtime itself is kept)
+```
+
+### Archival bundles and offline builds
+
+`texmini bundle paper.tex` writes a small, deterministic, offline archive of the locked TeX closure. It contains `texmini.lock`, the snapshot package database pinned by `tlpdb_sha256`, and only the locked packages that the TinyTeX baseline does not provide. `--include-runtime` adds the pinned TinyTeX archive for each selected platform (`--platform KEY`, `--all-platforms`), so the bundle builds on a machine with nothing installed and no network:
+
+```bash
+texmini bundle --include-runtime --platform linux-x86_64 paper.tex -o paper-texmini-bundle.tar
+texmini --locked --reproducible --bundle paper-texmini-bundle.tar paper.tex
+```
+
+Every member is checked against the project's own `texmini.lock` and texMini's pinned runtime manifest before anything is installed or compiled. A changed byte fails with an integrity error that names the member. See [Archival Bundles](docs/archival-bundles.md).
+
+### Receipts and verification
+
+A receipt records what a locked reproducible build read and produced: the SHA-256 of every project input (sources, generated tables, figures, bibliography, local classes), the TeX closure (snapshot, `tlpdb_sha256`, lockfile digest, package revisions), the settings that change PDF bytes (engine, `SOURCE_DATE_EPOCH`), the platform or container image, and the PDF's SHA-256. It is canonical JSON with relative paths and no timestamps, so it can be committed.
+
+```bash
+texmini --locked --reproducible --receipt paper.tex   # writes paper.receipt.json
+texmini verify --json paper.tex                       # 0 verified, 1 not verified, 2 usage, 3 inconclusive
+```
+
+`texmini verify` checks the lock, every input hash, and the PDF on disk. It then rebuilds the recorded inputs in a temporary directory with the receipt's `SOURCE_DATE_EPOCH`, in the receipt's container image if it has one, and requires a byte-identical PDF. A changed input fails before the rebuild and names the file. verify never writes inside the project. It treats the receipt as untrusted: paths that leave the project and latexmk arguments other than `-jobname` are rejected (exit 2), and recorded fields are cross-checked against the rebuild. CI must treat every nonzero exit, including 3 (inconclusive), as failure. Note that building or verifying a repository natively executes its `latexmkrc` (Perl); for third-party repositories use a `--container` receipt with `--bundle` or `--offline` (no network). The [reproducible paper example](examples/reproducible-paper) runs the full chain, from raw data through a locked Python analysis and a hashed ledger to a verified PDF. [Receipts, verification, and CI](docs/ci-verification.md) covers the receipt format, the verify contract, and a GitHub Actions template.
 
 ### Self-hosting an immutable Cloudflare R2 mirror
 
@@ -306,21 +343,27 @@ You can freeze a TeX Live `tlnet` snapshot (and optional TinyTeX baseline assets
 
 ## Optional Docker
 
-Use the published image when you specifically want container isolation:
+Containers are an opt-in verification layer, never a prerequisite. `--container` runs the same build inside a digest-pinned Linux image with Docker or Podman, so pdfLaTeX output can be byte-identical across macOS, Linux, Windows, and CPUs:
+
+```bash
+# Once: record the image in texmini.lock. Each GitHub Release (0.7.1 and later)
+# attaches texmini-image.txt: ghcr.io/alexmill/texmini@sha256:<digest>.
+gh release download v0.7.1 --repo alexmill/texMini --pattern texmini-image.txt
+texmini --lock --container --container-image "$(cat texmini-image.txt)" paper.tex
+
+# Every build afterwards, on any host:
+texmini --locked --reproducible --container paper.tex
+```
+
+`--locked --container` runs only the image pinned in `texmini.lock` (default platform `linux/amd64`) and rejects mutable tags. Use the `texmini-image.txt` from the release matching your texMini version; the release workflow writes it from the digest of the image it just pushed, and a release is not published without it. The project's git toplevel is mounted at `/work`, files are written as the invoking user, and `SOURCE_DATE_EPOCH` is resolved on the host. `--bundle PATH` mounts the bundle read-only and disables the container's network. See [Container builds](docs/containers.md) for state, engines, and limits.
+
+You can also run the published image directly:
 
 ```bash
 docker run --rm -v texmini-runtime:/opt/TinyTeX -v "${PWD}:/work" ghcr.io/alexmill/texmini:latest paper.tex
 ```
 
-The image uses the same pinned provisioning path as native texMini. The named volume preserves packages across runs; omit it for a disposable runtime or remove it with `docker volume rm texmini-runtime`.
-
-For byte-identical pdfLaTeX output across macOS, Linux, and Windows, use the same Linux/amd64 image on every CPU. Replace `<digest>` with the published image digest and keep it alongside `texmini.lock`. Run from a clean checkout with identical input bytes and the same `SOURCE_DATE_EPOCH` on each host.
-
-```bash
-docker run --rm --platform linux/amd64 -v "${PWD}:/work" \
-  -e SOURCE_DATE_EPOCH=1767225600 \
-  "ghcr.io/alexmill/texmini@sha256:<digest>" --locked --reproducible paper.tex
-```
+The image uses the same pinned provisioning path as native texMini. The named volume preserves adaptively installed packages across runs; omit it for a disposable runtime or remove it with `docker volume rm texmini-runtime`.
 
 ## Compatibility and limitations
 
@@ -332,7 +375,7 @@ texMini targets ordinary projects that build with real TeX Live, `latexmk`, and 
 - DVI/PostScript output, plain TeX, pLaTeX/upLaTeX, and ConTeXt are outside texMini's supported build model.
 - System-font projects depend on fonts installed on the host or in the container; texMini does not provision arbitrary operating-system fonts.
 - Arbitrary project-specific executables and scripts may require additional setup. Shell escape is always opt-in.
-- The managed native runtime grows as packages are installed. It is shared across builds and is not locked independently per project.
+- The managed native runtime grows as packages are installed and is shared by unlocked builds. `--locked` builds use isolated per-lockfile views instead.
 
 ## Environment
 
@@ -343,8 +386,17 @@ texMini targets ordinary projects that build with real TeX Live, `latexmk`, and 
 - `TEXMINI_REPOSITORY`: override the pinned TeX Live `tlnet` repository URL (HTTPS).
 - `TEXMINI_TINYTEX_ROOT`: managed TinyTeX directory; defaults to `~/.texmini/runtimes/<snapshot_id>/TinyTeX`.
 - `TEXMINI_PACKAGE_MAP`: package mapping cache; defaults to `~/.texmini/runtimes/<snapshot_id>/package-map.json`.
+- `TEXMINI_STATE_DIR`: writable directory for locked-build views and the package store; defaults to the directory containing the TinyTeX runtime.
+- `TEXMINI_OFFLINE=1`: refuse every texMini download (set automatically by `--offline` and `--bundle`).
+- `TEXMINI_LINK_MODE`: how views link files: `auto` (default), `symlink`, `hardlink`, or `copy`.
+- `TEXMINI_CONTAINER_ENGINE`: `docker` or `podman` (or a path to one) for `--container`; defaults to docker, then podman.
+- `TEXMINI_CONTAINER_STATE`: keep `--container` locked-build state in a named volume or absolute host directory instead of discarding it (`ephemeral`, the default).
 
 ## Examples
+
+### Reproducible paper
+
+The [reproducible paper example](examples/reproducible-paper) is the reference for the tracked-ledger model. A locked Python analysis writes every reported number, table, and figure, plus a `pubdata.toml` ledger of their hashes. `paper.tex` contains no typed results. The committed receipt lets `texmini verify` and the [CI template](examples/reproducible-paper/verify-paper.yml) reproduce the PDF byte for byte. See [Receipts, verification, and CI](docs/ci-verification.md).
 
 ### Regression table
 
@@ -370,7 +422,7 @@ See [Using Matplotlib](docs/matplotlib.md) for the commands and source files beh
 
 ## Development
 
-Changes to automatic recovery and error reporting must follow the [diagnostic responsibility principle](docs/diagnostic-responsibility.md).
+Project direction, architectural priorities, and non-goals are defined in [Guiding Principles](docs/guiding-principles.md). Changes to automatic recovery and error reporting must follow the [diagnostic responsibility principle](docs/diagnostic-responsibility.md).
 
 Run texMini from the source tree:
 

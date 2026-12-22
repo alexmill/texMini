@@ -28,16 +28,18 @@ Linux musl x86-64, and Windows x86-64. macOS and Linux need Perl.
 
 ## Reproducing a build
 
-texMini 0.7.0 uses a frozen TeX Live 2026 repository and verifies the package
+texMini 0.7.1 uses a frozen TeX Live 2026 repository and verifies the package
 database and TinyTeX downloads against pinned SHA-256 digests. Create a
 lockfile beside your document and commit it with the sources.
 
 ```bash
-uvx --from texmini==0.7.0 texmini --lock paper.tex
-uvx --from texmini==0.7.0 texmini --locked --reproducible paper.tex
+uvx --from texmini==0.7.1 texmini --lock paper.tex
+uvx --from texmini==0.7.1 texmini --locked --reproducible paper.tex
 ```
 
-The second command checks package revisions and fixes the build time. For
+The second command builds in an isolated TeX tree holding exactly the locked
+package revisions and fixes the build time. Add `--receipt` to record a build
+receipt that `texmini verify paper.tex` later checks byte for byte. For
 identical pdfLaTeX output across operating systems, use the same
 [digest-pinned Linux/amd64 image](https://github.com/alexmill/texMini#optional-docker),
 source bytes, and `SOURCE_DATE_EPOCH`. Shell escape remains opt-in.

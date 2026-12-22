@@ -49,7 +49,7 @@ uv run python scripts/sync_tlnet_snapshot.py \
   --mirror-tinytex-assets
 ```
 
-Before uploading, the script compares both copies of the database, verifies the SHA-512 of every package, source and documentation archive, and checks the five TinyTeX SHA-256 pins. It copies the files with `Cache-Control: public, max-age=31536000, immutable` and updates `src/texmini/runtime_manifest.json`. Use `--manifest` with a temporary copy to test a candidate before switching the packaged manifest. Revoke the upload token after checking the remote objects.
+Before uploading, the script compares both copies of the database, verifies the SHA-512 of every package, source and documentation archive, and checks the five TinyTeX SHA-256 pins. It copies the files with `Cache-Control: public, max-age=31536000, immutable` and updates `src/texmini/runtime_manifest.json`. Pass `--exclude-doc-src` to skip every `<pkg>.doc.tar.xz` and `<pkg>.source.tar.xz` archive in the rsync, verification and upload steps. TinyTeX installs with `option_doc 0` and `option_src 0`, so it never fetches them, and a snapshot shrinks to about 2.5–3 GB. Main and platform archives are still required and verified. Use `--manifest` with a temporary copy to test a candidate before switching the packaged manifest. Revoke the upload token after checking the remote objects.
 
 ## 3. Testing a self-hosted mirror
 
@@ -59,3 +59,5 @@ Override the repository at runtime without rebuilding texMini:
 TEXMINI_REPOSITORY=https://tmnet.alexmiller.phd/snapshots/tl-2026.08/tlnet \
   texmini --locked --reproducible paper.tex
 ```
+
+For long-term deposits that must outlive any mirror, export a project's locked closure with `texmini bundle`; its layout mirrors this bucket (`tlnet/` and `tinytex/`). See [Archival Bundles](archival-bundles.md).

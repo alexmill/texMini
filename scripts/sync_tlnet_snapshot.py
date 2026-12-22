@@ -30,6 +30,15 @@ DEFAULT_PUBLIC_BASE_URL = "https://tmnet.alexmiller.phd"
 DEFAULT_MANIFEST = ROOT / "src" / "texmini" / "runtime_manifest.json"
 IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
 CHUNK_SIZE = 1024 * 1024
+# TinyTeX installs with option_doc 0 / option_src 0, so its tlmgr never requests
+# a package's `<pkg>.doc.tar.xz` or `<pkg>.source.tar.xz` container.
+DOC_SRC_SUFFIXES = (".doc.tar.xz", ".source.tar.xz")
+DOC_SRC_GLOBS = tuple(f"*{suffix}" for suffix in DOC_SRC_SUFFIXES)
+
+
+def is_doc_src_archive(filename: str) -> bool:
+    """Return True for archives skipped by --exclude-doc-src (exact suffix match)."""
+    return filename.endswith(DOC_SRC_SUFFIXES)
 
 
 def sha256_file(path: Path) -> str:
@@ -58,8 +67,16 @@ def verify_local_tlnet(tlnet_dir: Path, tlpdb_path: str) -> str:
     return sha256_file(db_file)
 
 
-def verify_archives(tlnet_dir: Path, tlpdb_path: str) -> None:
-    """Check every container before publishing to a write-once prefix."""
+def verify_archives(
+    tlnet_dir: Path, tlpdb_path: str, *, exclude_doc_src: bool = False
+) -> None:
+    """Check every container before publishing to a write-once prefix.
+
+    With ``exclude_doc_src`` the documentation and source containers are neither
+    required nor checked (they are not uploaded), but every main and platform
+    container must still be present and verified, and none of them may match the
+    excluded suffixes, since the upload filter would silently drop it.
+    """
     database = tlnet_dir / tlpdb_path
     contents = database.read_bytes()
     if database.suffix == ".xz":
@@ -69,6 +86,8 @@ def verify_archives(tlnet_dir: Path, tlpdb_path: str) -> None:
 
     archive = tlnet_dir / "archive"
     remaining = {path.name for path in archive.glob("*.tar.xz")}
+    if exclude_doc_src:
+        remaining = {name for name in remaining if not is_doc_src_archive(name)}
     suffixes = {
         "containerchecksum": "",
         "doccontainerchecksum": ".doc",
@@ -80,6 +99,13 @@ def verify_archives(tlnet_dir: Path, tlpdb_path: str) -> None:
             package = value
         elif field in suffixes:
             filename = f"{package}{suffixes[field]}.tar.xz"
+            if exclude_doc_src:
+                if field != "containerchecksum":
+                    continue
+                if is_doc_src_archive(filename):
+                    raise ValueError(
+                        f"--exclude-doc-src would drop required archive {filename}"
+                    )
             if filename not in remaining:
                 raise ValueError(f"Missing TeX Live archive: {filename}")
             remaining.remove(filename)
@@ -93,7 +119,13 @@ def verify_archives(tlnet_dir: Path, tlpdb_path: str) -> None:
         raise ValueError(f"Unexpected archive outside the TeX Live database: {min(remaining)}")
 
 
-def sync_upstream_tlnet(source_rsync_url: str, destination: Path, *, dry_run: bool) -> None:
+def sync_upstream_tlnet(
+    source_rsync_url: str,
+    destination: Path,
+    *,
+    dry_run: bool,
+    exclude_doc_src: bool = False,
+) -> None:
     if shutil.which("rsync") is None:
         raise RuntimeError("rsync is required when using --source.")
     destination.mkdir(parents=True, exist_ok=True)
@@ -108,6 +140,11 @@ def sync_upstream_tlnet(source_rsync_url: str, destination: Path, *, dry_run: bo
         "--include=archive/",
         # CTAN also exposes a revisioned alias for every network container.
         "--exclude=archive/*.r[0-9]*.tar.xz",
+        *(
+            [f"--exclude=archive/{pattern}" for pattern in DOC_SRC_GLOBS]
+            if exclude_doc_src
+            else []
+        ),
         "--include=archive/*.tar.xz",
         "--exclude=*",
         source,
@@ -163,6 +200,7 @@ def upload_directory(
     rclone_remote: str,
     cache_control: str | None,
     dry_run: bool,
+    exclude: tuple[str, ...] = (),
 ) -> None:
     normalized_prefix = prefix.strip("/")
     if uploader == "aws":
@@ -172,6 +210,8 @@ def upload_directory(
             command.extend(["--endpoint-url", endpoint])
         if cache_control:
             command.extend(["--cache-control", cache_control])
+        for pattern in exclude:
+            command.extend(["--exclude", pattern])
     elif uploader == "rclone":
         target = f"{rclone_remote}:{bucket}/{normalized_prefix}"
         command = [
@@ -180,6 +220,8 @@ def upload_directory(
         ]
         if cache_control:
             command.extend(["--header-upload", f"Cache-Control: {cache_control}"])
+        for pattern in exclude:
+            command.extend(["--exclude", pattern])
     else:
         raise ValueError(f"Unsupported uploader: {uploader}")
 
@@ -281,6 +323,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Also download, verify, and upload the 5 TinyTeX baseline assets and set asset_base_url.",
     )
     parser.add_argument(
+        "--exclude-doc-src",
+        action="store_true",
+        help=(
+            "Skip <pkg>.doc.tar.xz and <pkg>.source.tar.xz archives (never fetched by "
+            "TinyTeX's option_doc 0 / option_src 0) when syncing, verifying and uploading."
+        ),
+    )
+    parser.add_argument(
         "--skip-upload",
         action="store_true",
         help="Compute tlpdb_sha256 and update the manifest without uploading to R2/S3.",
@@ -313,7 +363,12 @@ def main(argv: list[str] | None = None) -> int:
         tlnet_dir = args.local_tlnet
     else:
         tlnet_dir = args.staging_dir / args.snapshot_id / "tlnet"
-        sync_upstream_tlnet(args.source, tlnet_dir, dry_run=args.dry_run)
+        sync_upstream_tlnet(
+            args.source,
+            tlnet_dir,
+            dry_run=args.dry_run,
+            exclude_doc_src=args.exclude_doc_src,
+        )
 
     tlpdb_sha256 = (
         "0" * 64
@@ -334,7 +389,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.skip_upload:
         if not args.dry_run:
-            verify_archives(tlnet_dir, args.tlpdb_path)
+            verify_archives(
+                tlnet_dir, args.tlpdb_path, exclude_doc_src=args.exclude_doc_src
+            )
         uploader = _select_uploader(args.uploader)
         upload_directory(
             tlnet_dir / "archive",
@@ -345,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
             rclone_remote=args.rclone_remote,
             cache_control=IMMUTABLE_CACHE_CONTROL,
             dry_run=args.dry_run,
+            exclude=DOC_SRC_GLOBS if args.exclude_doc_src else (),
         )
         upload_directory(
             tlnet_dir / "tlpkg",

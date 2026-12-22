@@ -173,6 +173,8 @@ jobs:
     needs: [package, native-release-validation, docker-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      image: ${{ steps.pinned.outputs.image }}
     permissions:
       contents: read
       packages: write
@@ -224,6 +226,26 @@ jobs:
           subject-name: ghcr.io/alexmill/texmini
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
+      - name: Record the digest-pinned image reference
+        id: pinned
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Unexpected image digest '$IMAGE_DIGEST'." >&2
+            exit 1
+          fi
+          image="ghcr.io/alexmill/texmini@$IMAGE_DIGEST"
+          platforms="$(docker buildx imagetools inspect --raw "$image" \
+            | jq -r '.manifests[] | select(.platform.os != "unknown") | "\(.platform.os)/\(.platform.architecture)"' \
+            | sort | paste -sd, -)"
+          if [[ "$platforms" != "linux/amd64,linux/arm64" ]]; then
+            echo "$image is not the linux/amd64,linux/arm64 index (found: '$platforms')." >&2
+            exit 1
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
 
   github-release:
     needs: [package, publish-pypi, publish-ghcr]
@@ -236,26 +258,57 @@ jobs:
         with:
           name: python-distributions
           path: dist/
+      - name: Write the pinned container image reference
+        env:
+          TEXMINI_IMAGE: ${{ needs.publish-ghcr.outputs.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$TEXMINI_IMAGE" =~ ^ghcr\.io/alexmill/texmini@sha256:[0-9a-f]{64}$ ]]; then
+            echo "publish-ghcr did not provide a digest-pinned image (got '$TEXMINI_IMAGE')." >&2
+            exit 1
+          fi
+          mkdir -p release-assets
+          printf '%s\n' "$TEXMINI_IMAGE" > release-assets/texmini-image.txt
+          cat > release-assets/image-notes.md <<EOF
+          Container image for this release, pinned by digest (also attached as \`texmini-image.txt\`):
+
+          \`\`\`
+          $TEXMINI_IMAGE
+          \`\`\`
+
+          \`\`\`bash
+          texmini --lock --container --container-image "$TEXMINI_IMAGE" paper.tex
+          \`\`\`
+          EOF
       - name: Create immutable GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
+          gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$GITHUB_REF_NAME" \
+            --jq .body > release-assets/generated-notes.md
+          { cat release-assets/image-notes.md; echo; cat release-assets/generated-notes.md; } \
+            > release-assets/release-notes.md
           if state="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)"; then
             if [[ "$state" == "false" ]]; then
               echo "GitHub Release $GITHUB_REF_NAME is already published."
               exit 0
             fi
-            gh release upload "$GITHUB_REF_NAME" dist/* \
+            gh release upload "$GITHUB_REF_NAME" dist/* release-assets/texmini-image.txt \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
+            gh release edit "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --notes-file release-assets/release-notes.md
           else
-            gh release create "$GITHUB_REF_NAME" dist/* \
+            gh release create "$GITHUB_REF_NAME" dist/* release-assets/texmini-image.txt \
               --repo "$GITHUB_REPOSITORY" \
               --verify-tag \
               --draft \
-              --generate-notes \
+              --notes-file release-assets/release-notes.md \
               --title "texMini ${{ needs.package.outputs.version }}"
           fi
           gh release edit "$GITHUB_REF_NAME" \

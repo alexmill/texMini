@@ -1,0 +1,13 @@
+# LaTeX and latexmk byproducts; the PDF, receipt, and generated/ are tracked.
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.toc
+*.synctex.gz
+.texmini-*
+__pycache__/
+.venv/

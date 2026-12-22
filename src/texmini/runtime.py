@@ -72,11 +72,20 @@ def clear_verified_tlpdb_cache() -> None:
 
 
 def download(
-    url: str, destination: Path | str, expected_sha256: str | None = None
+    url: str,
+    destination: Path | str,
+    expected_sha256: str | None = None,
+    *,
+    expected_sha512: str | None = None,
 ) -> None:
     from ._download import download as perform_download
 
-    perform_download(url, destination, expected_sha256)
+    if expected_sha512 is None:
+        perform_download(url, destination, expected_sha256)
+    else:
+        perform_download(
+            url, destination, expected_sha256, expected_sha512=expected_sha512
+        )
 
 
 @dataclass(frozen=True)
@@ -591,7 +600,16 @@ def _download_runtime_asset(
     asset: RuntimeAsset,
     destination: Path,
     reporter: Reporter,
+    source=None,
 ) -> None:
+    """Fetch the pinned TinyTeX archive, verifying its SHA-256.
+
+    With an archival bundle ``source`` the archive is copied from the bundle
+    (and verified while copying); the network is never used.
+    """
+    if source is not None:
+        source.fetch_runtime_asset(asset.filename, destination, sha256=asset.sha256)
+        return
     urls = tinytex_asset_urls(manifest, asset)
     last_error: TexMiniError | None = None
     for index, url in enumerate(urls):
@@ -637,6 +655,8 @@ def install_tinytex_runtime(
     root: Path,
     reporter: Reporter | None = None,
     announce_existing: bool = False,
+    *,
+    source=None,
 ) -> None:
     import tempfile
 
@@ -659,7 +679,11 @@ def install_tinytex_runtime(
     root.parent.mkdir(parents=True, exist_ok=True)
     reporter.status(f"Preparing TinyTeX {manifest.tinytex_version} for {platform_key}.")
     reporter.status("Expect about 300–350 MB of disk use for the managed runtime.")
-    reporter.status(f"Downloading {asset.filename}...")
+    reporter.status(
+        f"Copying {asset.filename} from the archival bundle..."
+        if source is not None
+        else f"Downloading {asset.filename}..."
+    )
     with tempfile.TemporaryDirectory(
         prefix=".texmini-install-", dir=root.parent
     ) as temporary_directory:
@@ -667,7 +691,10 @@ def install_tinytex_runtime(
         archive_path = staging_parent / asset.filename
         payload = staging_parent / "payload"
         payload.mkdir()
-        _download_runtime_asset(manifest, asset, archive_path, reporter)
+        if source is not None:
+            _download_runtime_asset(manifest, asset, archive_path, reporter, source=source)
+        else:
+            _download_runtime_asset(manifest, asset, archive_path, reporter)
         reporter.status(f"Verified {asset.filename}.")
         reporter.status("Installing the private TinyTeX runtime...")
         if asset.format == "tar.xz":
@@ -682,6 +709,14 @@ def install_tinytex_runtime(
             )
         validate_tinytex_runtime(extracted_root, platform_key)
         _write_runtime_metadata(extracted_root, manifest, platform_key, asset)
+        # Record the pristine baseline before tlmgr can ever mutate the runtime;
+        # locked builds compose their isolated TeX views from this record.
+        from .view import BASELINE_DIR_NAME, capture_baseline
+
+        with span("baseline_capture"):
+            capture_baseline(
+                extracted_root, extracted_root / BASELINE_DIR_NAME, platform_key
+            )
         extracted_root.rename(root)
 
 
@@ -826,7 +861,10 @@ def babel_resource_files(
         if path is None:
             resources.append(candidate)
             continue
-        if not path.resolve().is_relative_to(root.resolve()):
+        if not (
+            path.resolve().is_relative_to(root.resolve())
+            or Path(os.path.abspath(path)).is_relative_to(Path(os.path.abspath(root)))
+        ):
             continue
         source = strip_tex_comments(path.read_text(encoding="utf-8", errors="replace"))
         # Babel's literal declaration is authoritative for aliases. Dynamic or
