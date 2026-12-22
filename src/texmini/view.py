@@ -36,6 +36,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -740,25 +741,115 @@ def classify_tar_members(
             links.append((relative, link, member))
         else:
             raise violation(f"Unsupported entry in {label}: {member.name}")
-    link_paths = {relative for relative, _, _ in links}
-    for relative in [*directories, *(item[0] for item in files), *link_paths]:
+    # Compared by folded spelling: on case-insensitive or normalising file
+    # systems (NTFS, APFS) "A/x" is written through a link member "a".
+    link_paths = {_fold_member_path(relative) for relative, _, _ in links}
+    for relative in [*directories, *(item[0] for item in files), *(item[0] for item in links)]:
         parents = PurePosixPath(relative).parents
-        if any(parent.as_posix() in link_paths for parent in parents):
+        if any(_fold_member_path(parent.as_posix()) in link_paths for parent in parents):
             raise violation(f"{label} member is below a symbolic link: {relative}")
     return ClassifiedMembers(tuple(directories), tuple(files), tuple(links))
+
+
+def _fold_member_path(path: str) -> str:
+    """The spelling a case-insensitive, normalising file system compares.
+
+    NTFS and APFS treat names that differ only in case or Unicode normal
+    form as one name, and Win32 drops trailing dots and spaces.
+    """
+    return "/".join(
+        unicodedata.normalize("NFC", part).casefold().rstrip(". ")
+        for part in PurePosixPath(path).parts
+    )
+
+
+_MAX_LINK_HOPS = 40  # as POSIX ELOOP
+_SHORT_NAME = re.compile(r"~[0-9]")
+
+
+def resolve_member_link(relative: str, links: Mapping[str, str]) -> str | None:
+    """Resolve the link member ``relative`` lexically inside the extraction root.
+
+    ``links`` maps every link member (a POSIX path relative to the root) to its
+    POSIX target. The chain is followed member by member, exactly as the file
+    system would, without asking the OS: ``os.path.realpath`` on freshly
+    created links is platform-dependent (on Windows a dangling target keeps
+    the 8.3 short spelling of the root, e.g. ``RUNNER~1``, while the root
+    itself resolves to its long name). Returns the root-relative path the
+    chain ends at (``""`` for the root), or ``None`` if it leaves the root,
+    loops, or depends on how a file system folds spelling (case, Unicode
+    normal form, trailing dots or spaces, 8.3 short names).
+    """
+    folded = {_fold_member_path(name): name for name in links}
+    stack = relative.split("/")[:-1]
+    remaining = list(reversed(links[relative].split("/")))
+    hops = 1
+    while remaining:
+        part = remaining.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not stack:
+                return None
+            stack.pop()
+            continue
+        if part != part.rstrip(". ") or _SHORT_NAME.search(part) or "\\" in part or ":" in part:
+            return None
+        stack.append(part)
+        current = "/".join(stack)
+        name = folded.get(_fold_member_path(current))
+        if name is None:
+            continue
+        if name != current:
+            return None  # reaches a link only on a case-insensitive file system
+        hops += 1
+        if hops > _MAX_LINK_HOPS:
+            return None
+        stack.pop()
+        remaining.extend(reversed(links[current].split("/")))
+    return "/".join(stack)
+
+
+def _within_root(path: str, root: str) -> bool:
+    try:
+        common = os.path.commonpath([root, path])
+    except ValueError:  # different drives on Windows
+        return False
+    return os.path.normcase(common) == os.path.normcase(root)
+
+
+_ERROR_PRIVILEGE_NOT_HELD = 1314
 
 
 def _extract_container(container: tarfile.TarFile, tree_root: Path, relocated: bool) -> list[str]:
     """Extract a TeX Live container without ever writing through a link.
 
-    Duplicate members, hard links, and special files are refused. Regular files
-    and directories are written first, and none may sit below a symbolic-link
-    member. Symbolic links are created last and must resolve inside the tree.
+    Duplicate members, hard links, and special files are refused. Every link
+    chain is resolved lexically and must stay inside the tree before anything
+    is written. Directories (including every link's parent) and regular files
+    are written first, and none may sit below a symbolic-link member, so no
+    write ever traverses a link. Symbolic links are created last and are
+    checked once more through the OS.
     """
     classified = classify_tar_members(container, relocated)
     directories, files, links = classified.directories, classified.files, classified.links
+    link_map = {relative: link for relative, link, _ in links}
+    resolved_links: dict[str, str] = {}
+    for relative, _link, member in links:
+        resolved = resolve_member_link(relative, link_map)
+        if resolved is None:
+            raise _container_violation(
+                f"Symbolic link escapes the package in TeX Live container: {member.name}"
+            )
+        resolved_links[relative] = resolved
+    tree_directories = {""} | set(directories)
+    for relative in [*directories, *(item[0] for item in files), *link_map]:
+        tree_directories.update(parent.as_posix() for parent in PurePosixPath(relative).parents)
+    tree_directories.discard(".")
     for relative in directories:
         (tree_root / relative).mkdir(parents=True, exist_ok=True)
+    for relative in link_map:
+        (tree_root / relative).parent.mkdir(parents=True, exist_ok=True)
     for relative, member in files:
         target = tree_root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -768,15 +859,28 @@ def _extract_container(container: tarfile.TarFile, tree_root: Path, relocated: b
         with source, open(target, "xb") as output:
             shutil.copyfileobj(source, output)
         target.chmod(0o755 if member.mode & 0o111 else 0o644)
+    for relative, link, member in links:
+        try:
+            # Windows only follows relative link targets spelled with "\".
+            os.symlink(
+                link.replace("/", os.sep),
+                tree_root / relative,
+                target_is_directory=resolved_links[relative] in tree_directories,
+            )
+        except OSError as error:
+            if getattr(error, "winerror", None) == _ERROR_PRIVILEGE_NOT_HELD:
+                raise TexMiniError(
+                    f"Error: Windows did not allow texMini to create the symbolic link "
+                    f"{member.name} from the TeX Live container. Enable Windows Developer "
+                    "Mode (or grant the 'Create symbolic links' privilege) and retry."
+                ) from error
+            raise
+    # Defence in depth: the OS view of each chain, started from the resolved
+    # root so both sides are spelled the same way (long names on Windows).
     real_root = os.path.realpath(tree_root)
-    for relative, link, member in links:
-        target = tree_root / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        os.symlink(link, target)
-    for relative, link, member in links:
-        # Resolve the complete chain, including links created by other members.
-        resolved = os.path.realpath(tree_root / relative)
-        if os.path.commonpath([real_root, resolved]) != real_root:
+    for relative, _link, member in links:
+        resolved = os.path.realpath(os.path.join(real_root, *relative.split("/")))
+        if not _within_root(resolved, real_root):
             raise _container_violation(
                 f"Symbolic link escapes the package in TeX Live container: {member.name}"
             )
@@ -1215,33 +1319,72 @@ def _prepare_cache_directory(path: Path) -> None:
     if not os.access(path, os.W_OK | os.X_OK):
         raise PermissionError(errno.EACCES, "not writable", os.fspath(path))
     if not _is_cache_directory(path):
-        temporary = path / f".tmp-marker-{secrets.token_hex(4)}"
-        temporary.write_text(
-            json.dumps({"cache_schema": CACHE_SCHEMA_VERSION, "view": path.name}) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(temporary, path / CACHE_MARKER)
+        marker = json.dumps({"cache_schema": CACHE_SCHEMA_VERSION, "view": path.name}) + "\n"
+        _publish_small_file(path / CACHE_MARKER, marker, lambda: _is_cache_directory(path))
     (path / "fonts").mkdir(exist_ok=True)
     _write_if_changed(
         path / VIEW_XDG_CONFIG / "luaotfload" / "luaotfload.conf", LUAOTFLOAD_CONF
     )
 
 
+def _has_text(target: Path, text: str) -> bool:
+    try:
+        return not target.is_symlink() and target.read_text(encoding="utf-8") == text
+    except OSError:
+        return False
+
+
 def _write_if_changed(target: Path, text: str) -> None:
     """Atomically (re)write a small generated file; safe for concurrent builds."""
-    try:
-        if not target.is_symlink() and target.read_text(encoding="utf-8") == text:
-            return
-    except OSError:
-        pass
+    if _has_text(target, text):
+        return
     target.parent.mkdir(parents=True, exist_ok=True)
+    _publish_small_file(target, text, lambda: _has_text(target, text))
+
+
+_REPLACE_ATTEMPTS = 20
+
+
+def _publish_small_file(target: Path, text: str, done) -> None:
+    """Write ``text`` to ``target`` through a temporary file and ``os.replace``.
+
+    Concurrent builds may publish the same content at once. On Windows,
+    ``os.replace`` onto a file another thread or process has open (for
+    example one reading the marker) fails with ``PermissionError``, so a
+    failed replace is retried and counts as success once ``done()`` reports
+    that an equivalent file is in place; an existing valid file is never
+    replaced. Only a persistent failure is raised.
+    """
     temporary = target.parent / f".tmp-{target.name}-{secrets.token_hex(4)}"
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, target)
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        for attempt in range(_REPLACE_ATTEMPTS):
+            if attempt and done():
+                return
+            try:
+                os.replace(temporary, target)
+                return
+            except OSError:
+                if done():
+                    return
+                if attempt == _REPLACE_ATTEMPTS - 1:
+                    raise
+                time.sleep(0.005 * (attempt + 1))
+    finally:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass  # already renamed into place
 
 
 def _private_temporary_base() -> Path:
-    """A per-user directory under the system temp dir, verified to be ours."""
+    """A per-user directory under the system temp dir, verified to be ours.
+
+    On POSIX the shared temp dir is checked for ownership and mode. Windows has
+    no uid and does not enforce mode bits; there ``tempfile.gettempdir()`` is
+    the per-user ``%LOCALAPPDATA%\\Temp`` protected by the profile's ACLs, so
+    only the directory type is checked.
+    """
     uid = os.getuid() if hasattr(os, "getuid") else None
     base = Path(tempfile.gettempdir()) / (f"texmini-{uid}" if uid is not None else "texmini")
     try:

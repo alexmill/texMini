@@ -133,9 +133,12 @@ def _posix_relative(path: str, base: str) -> str:
 
 def _within(path: str, root: str) -> bool:
     try:
-        return os.path.commonpath([path, root]) == root
+        common = os.path.commonpath([path, root])
     except ValueError:
         return False
+    # ntpath.commonpath compares case-insensitively but returns the first
+    # argument's spelling; normcase is the identity on POSIX.
+    return os.path.normcase(common) == os.path.normcase(root)
 
 
 def _case_mismatch(path: str, boundary: str) -> str | None:

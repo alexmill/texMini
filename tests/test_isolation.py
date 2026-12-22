@@ -672,6 +672,69 @@ class ViewCacheTest(unittest.TestCase):
             leftovers = [p for p in cache.rglob(".tmp-*")]
             self.assertEqual(leftovers, [])
 
+    def test_concurrent_builds_share_one_cache_under_windows_replace_semantics(self) -> None:
+        # Windows CI regression: os.replace onto a file another thread has open
+        # (or is replacing) raises PermissionError there. That transient race
+        # must not divert a build to the private temp-dir fallback cache.
+        real_replace = os.replace
+        lock = threading.Lock()
+
+        def windows_replace(source, destination):
+            with lock:
+                if os.path.exists(destination):
+                    raise PermissionError(13, "Access is denied", os.fspath(destination))
+                real_replace(source, destination)
+
+        def no_fallback():
+            raise AssertionError("a transient race must not fall back to the private cache")
+
+        with tempfile.TemporaryDirectory() as directory:
+            _root, _record, built = self._published(Path(directory))
+            barrier = threading.Barrier(8)
+
+            def race(_):
+                barrier.wait()
+                return view.view_env(built.path)["TEXMFCACHE"]
+
+            with patch.object(view.os, "replace", windows_replace), patch.object(
+                view, "_private_temporary_base", no_fallback
+            ):
+                with ThreadPoolExecutor(8) as pool:
+                    caches = set(pool.map(race, range(8)))
+                self.assertEqual(len(caches), 1)
+                # Later builds find the valid marker and never replace it.
+                self.assertEqual(view.view_env(built.path)["TEXMFCACHE"], next(iter(caches)))
+            cache = Path(caches.pop())
+            self.assertEqual(cache, view._state_view_cache(built.path))
+            self.assertTrue(view._is_cache_directory(cache))
+            self.assertEqual(list(cache.rglob(".tmp-*")), [])
+
+    def test_small_file_publish_retries_transient_failures_and_raises_persistent_ones(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "luaotfload.conf"
+            target.write_text("old\n", encoding="utf-8")
+            real_replace = os.replace
+            failures = iter([PermissionError(13, "Access is denied")] * 2)
+
+            def flaky_replace(source, destination):
+                failure = next(failures, None)
+                if failure is not None:
+                    raise failure
+                real_replace(source, destination)
+
+            with patch.object(view.os, "replace", flaky_replace), patch.object(view.time, "sleep"):
+                view._write_if_changed(target, "new\n")
+            self.assertEqual(target.read_text(encoding="utf-8"), "new\n")
+
+            def denied(_source, _destination):
+                raise PermissionError(13, "Access is denied")
+
+            with patch.object(view.os, "replace", denied), patch.object(view.time, "sleep"):
+                with self.assertRaises(PermissionError):
+                    view._write_if_changed(target, "newer\n")
+            self.assertEqual(target.read_text(encoding="utf-8"), "new\n")
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["luaotfload.conf"])
+
     @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs POSIX permissions as non-root")
     def test_unwritable_shared_cache_falls_back_to_private_user_directory(self) -> None:
         # Container case: a persistent /var/lib/texmini whose caches/ was
@@ -1144,6 +1207,20 @@ class HardeningTest(unittest.TestCase):
             "fifo member": [("a/pipe", "fifo", None)],
             "device member": [("a/dev", "device", None)],
             "absolute link": [("a/x", "symlink", "/etc/passwd")],
+            # Case-insensitive file systems (NTFS, APFS) treat "A" as the link "a".
+            "file below a case-variant link": [
+                ("a", "symlink", "."), ("A/ESCAPED.txt", "file", b"pwned"),
+            ],
+            "link below a case-variant link": [
+                ("a", "symlink", ".."), ("A/l", "symlink", "ESCAPED.txt"),
+            ],
+            "chain through a case-variant link": [
+                ("d", "symlink", ".."), ("l", "symlink", "D/ESCAPED.txt"),
+            ],
+            "chain through an 8.3 short name": [
+                ("verylongname", "symlink", ".."), ("l", "symlink", "VERYLO~1/ESCAPED.txt"),
+            ],
+            "link loop": [("a", "symlink", "b"), ("b", "symlink", "a")],
         }
         for label, members in cases.items():
             with self.subTest(label), tempfile.TemporaryDirectory() as directory:
@@ -1168,6 +1245,113 @@ class HardeningTest(unittest.TestCase):
                 ["bin/universal-darwin/alias", "bin/universal-darwin/tool"],
             )
             self.assertTrue((entry.path / "bin/universal-darwin/tool").is_symlink())
+
+    _SAFE_LINKS = [
+        ("bin/universal-darwin/tool", "symlink", "../../texmf-dist/scripts/tool/tool.pl"),
+        ("bin/universal-darwin/alias", "symlink", "tool"),
+    ]
+
+    def test_safe_internal_links_are_kept_under_windows_realpath(self) -> None:
+        # Windows CI regression. The runner's temp dir is spelled with an 8.3
+        # short name (C:\Users\RUNNER~1\...). ntpath.realpath canonicalises an
+        # existing path to its long name, but for a dangling link it only
+        # joins the link text onto the path as given, keeping RUNNER~1. Here
+        # the state dir is reached through an alias symlink (the "short name")
+        # and realpath is replaced by that non-strict Windows algorithm.
+        real_realpath = os.path.realpath
+
+        def windows_realpath(path, *args, **kwargs):
+            path = os.path.abspath(os.fspath(path))
+            if os.path.exists(path):
+                return real_realpath(path)  # _getfinalpathname succeeds: long name
+            seen = set()
+            while os.path.islink(path) and path not in seen:  # ntpath._readlink_deep
+                seen.add(path)
+                path = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
+            return path
+
+        with tempfile.TemporaryDirectory() as directory:
+            long_name = Path(real_realpath(directory)) / "runneradmin"
+            long_name.mkdir()
+            short_name = Path(directory) / "RUNNER~1"
+            short_name.symlink_to(long_name, target_is_directory=True)
+            with patch.object(view.os.path, "realpath", windows_realpath):
+                entry = self._fetch(
+                    short_name, "tool.universal-darwin", _tar(self._SAFE_LINKS),
+                    ["bin/universal-darwin/alias", "bin/universal-darwin/tool"],
+                )
+            self.assertTrue((entry.path / "bin/universal-darwin/alias").is_symlink())
+
+    def test_link_member_resolution_is_lexical_and_strict(self) -> None:
+        links = {
+            "bin/x86_64-linux/tool": "../../texmf-dist/scripts/tool/tool.pl",
+            "bin/x86_64-linux/alias": "tool",
+            "bin/x86_64-linux/again": "./alias",
+            "texmf-dist/up": "..",
+            "texmf-dist/via": "up/texmf-dist/scripts",
+            "loop/a": "b",
+            "loop/b": "a",
+            "esc/a": "../../x",
+            "esc/b": "../a/../../x",
+            "Case/x": "../CASE/y",
+            "Case/link": "..",
+            "Case/case": "LINK/../..",
+            "dots/a": "b./x",
+            "short/a": "PROGRA~1/x",
+        }
+        resolve = view.resolve_member_link
+        self.assertEqual(resolve("bin/x86_64-linux/tool", links), "texmf-dist/scripts/tool/tool.pl")
+        self.assertEqual(resolve("bin/x86_64-linux/alias", links), "texmf-dist/scripts/tool/tool.pl")
+        self.assertEqual(resolve("bin/x86_64-linux/again", links), "texmf-dist/scripts/tool/tool.pl")
+        self.assertEqual(resolve("texmf-dist/up", links), "")
+        self.assertEqual(resolve("texmf-dist/via", links), "texmf-dist/scripts")
+        # A directory that is not a link may differ in case: no link is reached.
+        self.assertEqual(resolve("Case/x", links), "CASE/y")
+        for escaping in ("loop/a", "esc/a", "esc/b", "Case/case", "dots/a", "short/a"):
+            with self.subTest(escaping):
+                self.assertIsNone(resolve(escaping, links))
+
+    def test_link_targets_use_native_separators_and_kinds(self) -> None:
+        calls = []
+        real_symlink = os.symlink
+
+        def recording_symlink(source, target, target_is_directory=False, **kwargs):
+            calls.append((os.path.basename(target), source, target_is_directory))
+            real_symlink(source, target, target_is_directory, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            view.os, "symlink", recording_symlink
+        ):
+            self._fetch(
+                Path(directory), "pkg",
+                _tar([
+                    ("texmf-dist/scripts/pkg/run.pl", "file", b"1"),
+                    ("texmf-dist/link-dir", "symlink", "scripts/pkg"),
+                    ("texmf-dist/link-file", "symlink", "scripts/pkg/run.pl"),
+                ]),
+                ["texmf-dist/link-dir", "texmf-dist/link-file", "texmf-dist/scripts/pkg/run.pl"],
+            )
+        self.assertEqual(sorted(calls), [
+            ("link-dir", os.path.join("scripts", "pkg"), True),
+            ("link-file", os.path.join("scripts", "pkg", "run.pl"), False),
+        ])
+
+    def test_symlink_privilege_error_is_reported_cleanly(self) -> None:
+        def no_privilege(*_args, **_kwargs):
+            error = OSError(22, "A required privilege is not held by the client")
+            error.winerror = 1314  # ERROR_PRIVILEGE_NOT_HELD, as on Windows without it
+            raise error
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            view.os, "symlink", no_privilege
+        ):
+            base = Path(directory)
+            with self.assertRaisesRegex(model.TexMiniError, "Developer Mode"):
+                self._fetch(
+                    base, "tool.universal-darwin", _tar(self._SAFE_LINKS),
+                    ["bin/universal-darwin/alias", "bin/universal-darwin/tool"],
+                )
+            self.assertEqual(list((base / "state" / "store").iterdir()), [])
 
     def test_environment_scrub_covers_suffixed_lowercase_and_cnf_variables(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

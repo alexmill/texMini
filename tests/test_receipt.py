@@ -200,6 +200,19 @@ class InputClassificationTests(unittest.TestCase):
         self.assertIn("case-insensitively", str(caught.exception))
         self.assertIn("../generated/Table.tex (on disk: ../generated/table.tex)", str(caught.exception))
 
+    def test_boundary_containment_uses_windows_path_semantics(self) -> None:
+        # ntpath.commonpath matches case-insensitively but returns the first
+        # argument's spelling, so an exact string compare rejected paths
+        # inside the boundary that the build recorded with another case.
+        import ntpath
+
+        with patch.object(receipt.os, "path", ntpath):
+            self.assertTrue(receipt._within(r"c:\Users\Me\paper\fig.tex", r"C:\Users\me\paper"))
+            self.assertTrue(receipt._within("C:/Users/me/paper/a/b.tex", r"C:\Users\me\paper"))
+            self.assertFalse(receipt._within(r"C:\Users\me\paper2\x.tex", r"C:\Users\me\paper"))
+            self.assertFalse(receipt._within(r"C:\Users\me\x.tex", r"C:\Users\me\paper"))
+            self.assertFalse(receipt._within(r"D:\Users\me\paper\x.tex", r"C:\Users\me\paper"))
+
     def test_latexmkrc_in_effect_is_hashed(self) -> None:
         rc = self.project.root / "latexmkrc"
         rc.write_bytes(b"$pdf_mode = 1;\n")
