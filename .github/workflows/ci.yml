@@ -107,8 +107,7 @@ jobs:
           test -n "$tex_bin"
           test -x "$tex_bin/latexmk"
           test -x "$tex_bin/pdflatex"
-          PATH="$tex_bin:$PATH" tlmgr update --self
-          PATH="$tex_bin:$PATH" tlmgr install geometry
+          PATH="$tex_bin:$PATH" kpsewhich geometry.sty
           PATH="$tex_bin:$PATH" tlmgr remove --force geometry
           cd "$RUNNER_TEMP/engines/pdflatex"
           first_output="$("$UV_TOOL_BIN_DIR/texmini" --engine pdflatex simple.tex)"

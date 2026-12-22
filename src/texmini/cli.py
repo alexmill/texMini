@@ -12,9 +12,14 @@ def print_help() -> None:
         """Usage: texmini [install-tinytex] [--engine pdflatex|lualatex|xelatex] [OPTIONS] [document.tex] [refs.bib ...]
 
 Compile a LaTeX document with a private TinyTeX runtime.
+pdfLaTeX is the default fully self-contained hermetic engine; lualatex and xelatex are opt-in.
 
 Options:
-  --engine ENGINE   Select pdflatex, lualatex, or xelatex.
+  --engine ENGINE   Select pdflatex (default), lualatex, or xelatex.
+  --lock            Write or update texmini.lock beside the document after a successful build.
+  --locked          Enforce texmini.lock (snapshot, packages, revisions) without drift.
+  --reproducible    Deterministic PDF timestamps (SOURCE_DATE_EPOCH) and host-leak checks.
+  --hermetic        Alias for --reproducible.
   --clean           Remove auxiliary files after a successful build.
   --watch           Rebuild when project files change; do not launch a viewer.
   --shell-escape    Allow the document to run external commands.
@@ -36,6 +41,9 @@ def parse_args(argv: list[str]) -> CliConfig:
     auto_install = os.environ.get("TEXMINI_AUTO_INSTALL", "true").lower() != "false"
     watch = False
     shell_escape = False
+    lock = False
+    locked = False
+    reproducible = os.environ.get("TEXMINI_REPRODUCIBLE", "false").lower() == "true"
     latexmk_args: list[str] = []
     bib_files: list[str] = []
     tex_file: str | None = None
@@ -71,6 +79,18 @@ def parse_args(argv: list[str]) -> CliConfig:
         if arg in {"--shell-escape", "-shell-escape"}:
             shell_escape = True
             latexmk_args.append("-shell-escape")
+            index += 1
+            continue
+        if arg == "--lock":
+            lock = True
+            index += 1
+            continue
+        if arg == "--locked":
+            locked = True
+            index += 1
+            continue
+        if arg in {"--reproducible", "--hermetic"}:
+            reproducible = True
             index += 1
             continue
         if arg == "--verbose":
@@ -115,6 +135,10 @@ def parse_args(argv: list[str]) -> CliConfig:
         raise TexMiniError(
             "Error: --clean cannot be combined with --watch because watch mode retains build state."
         )
+    if lock and locked:
+        raise TexMiniError("Error: --lock and --locked cannot be combined.")
+    if lock and watch:
+        raise TexMiniError("Error: --lock cannot be combined with --watch.")
     if view_none and not watch:
         latexmk_args.append("-view=none")
 
@@ -128,6 +152,9 @@ def parse_args(argv: list[str]) -> CliConfig:
         latexmk_args,
         bib_files,
         tex_file,
+        lock=lock,
+        locked=locked,
+        reproducible=reproducible,
     )
 
 
@@ -181,8 +208,28 @@ def _main(argv: list[str] | None = None) -> int:
         )
         if config.watch:
             return watch_document(config, detected_tex_file, reporter)
-        engine = resolve_engine(config.engine, detected_tex_file, reporter)
+        if config.locked and config.engine is None:
+            from .lockfile import load_lockfile, lockfile_path
+
+            engine = load_lockfile(lockfile_path(detected_tex_file)).engine
+        else:
+            engine = resolve_engine(config.engine, detected_tex_file, reporter)
         check_bibliography(detected_tex_file, config.bib_files, reporter)
+        backend_kwargs: dict[str, object] = {}
+        if (
+            config.lock
+            or config.locked
+            or config.reproducible
+            or config.shell_escape
+            or config.engine is not None
+        ):
+            backend_kwargs = {
+                "lock": config.lock,
+                "locked": config.locked,
+                "reproducible": config.reproducible,
+                "shell_escape": config.shell_escape,
+                "explicit_engine": config.engine,
+            }
         outcome = run_tinytex_backend(
             engine,
             config.auto_install,
@@ -191,6 +238,7 @@ def _main(argv: list[str] | None = None) -> int:
             config.latexmk_args,
             started_at,
             reporter,
+            **backend_kwargs,
         )
     except TexMiniError as error:
         reporter.error(str(error))

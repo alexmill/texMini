@@ -32,6 +32,21 @@ class _Response(io.BytesIO):
 
 
 class DownloaderTest(unittest.TestCase):
+    def test_tlmgr_cannot_fall_back_to_an_unpinned_plain_database(self) -> None:
+        env = {
+            "TEXMINI_EXPECTED_TLPDB_PATH": "tlpkg/texlive.tlpdb.xz",
+            "TEXMINI_EXPECTED_TLPDB_SHA256": "a" * 64,
+        }
+        with (
+            patch.dict("os.environ", env),
+            patch("texmini._download.download") as download,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            rc = _download.main(["-", "https://example.test/tlnet/tlpkg/texlive.tlpdb"])
+        self.assertEqual(rc, 1)
+        self.assertIn("unpinned TeX Live database", errors.getvalue())
+        download.assert_not_called()
+
     def test_download_streams_to_an_atomic_destination(self) -> None:
         content = b"runtime payload"
         with tempfile.TemporaryDirectory() as directory:

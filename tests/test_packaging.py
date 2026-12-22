@@ -22,15 +22,19 @@ class PackagingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             tool_dir = Path(directory) / "tools"
             bin_dir = Path(directory) / "bin"
+            # A frozen sync caches the wheel without the registry index that
+            # a separate tool install needs. Help and version require no Pygments.
+            excludes = Path(directory) / "excludes.txt"
+            excludes.write_text("pygments\n", encoding="utf-8")
             env = {
                 **os.environ,
                 "UV_TOOL_DIR": str(tool_dir),
                 "UV_TOOL_BIN_DIR": str(bin_dir),
                 "UV_NO_PROGRESS": "1",
-                "UV_NO_CACHE": "1",
+                "UV_OFFLINE": "1",
             }
             subprocess.run(
-                ["uv", "tool", "install", "--force", str(ROOT)],
+                ["uv", "tool", "install", "--excludes", str(excludes), str(ROOT)],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -92,7 +96,7 @@ class PackagingTest(unittest.TestCase):
     def test_sdist_contains_benchmarks_and_compile_fixtures(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             subprocess.run(
-                ["uv", "build", "--sdist", "--out-dir", directory],
+                ["uv", "build", "--offline", "--sdist", "--out-dir", directory],
                 cwd=ROOT,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,

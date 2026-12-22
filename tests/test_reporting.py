@@ -68,6 +68,17 @@ class ReportingTest(unittest.TestCase):
         self.assertIn("Windows", guidance)
         self.assertNotIn("brew", guidance)
 
+    def test_digest_verified_search_does_not_recommend_gpg(self) -> None:
+        args = ["tlmgr", "--verify-repo=none", "search", "--global", "example.sty"]
+        output = "tlmgr: package repository https://example.test (not verified: gpg unavailable)"
+        with (
+            patch("subprocess.run", return_value=subprocess.CompletedProcess(args, 0, output)),
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            result = reporting.run_command(args, reporter=reporting.Reporter())
+        self.assertEqual(result.stdout, output)
+        self.assertEqual(errors.getvalue(), "")
+
     def test_document_warnings_filters_layout_chatter(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "paper.log"

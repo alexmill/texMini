@@ -78,7 +78,8 @@ def _run_command(
         )
 
     result = subprocess.run(args, check=False, **options)
-    reporter.observe_output(result.stdout or "")
+    if "--verify-repo=none" not in args:
+        reporter.observe_output(result.stdout or "")
     return result
 
 
@@ -390,6 +391,33 @@ def report_failure(
                 "Could not map missing TeX files to packages: "
                 f"{', '.join(package_files)}"
             )
+    elif outcome.failure_kind == FailureKind.LOCK_DRIFT:
+        package_files = [
+            file_name
+            for file_name in outcome.missing_files
+            if file_name not in project_files
+        ]
+        if project_files:
+            reporter.error(
+                "Missing project files are not installed automatically: "
+                f"{', '.join(project_files)}"
+            )
+        if package_files:
+            reporter.error(
+                "Unlocked TeX dependencies required by the document: "
+                f"{', '.join(package_files)}"
+            )
+        reporter.error(
+            "Locked build refused to install unlocked dependencies. "
+            f"Run 'texmini --lock {tex_file}' to update texmini.lock."
+        )
+    elif outcome.failure_kind == FailureKind.HERMETIC_VIOLATION:
+        for leak in outcome.host_leaks[1:]:
+            reporter.error(f"Host-environment leak: {leak}")
+        reporter.error(
+            "Hermetic locked builds disallow host-environment dependencies "
+            "(--shell-escape or OS system fonts outside the managed runtime)."
+        )
     elif outcome.failure_kind == FailureKind.CEILING:
         reporter.error(
             f"Automatic package installation stopped after {MAX_INSTALL_ROUNDS} rounds."

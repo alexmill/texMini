@@ -95,15 +95,21 @@ class CliTest(unittest.TestCase):
 
         text = output.getvalue()
         self.assertIn("--clean", text)
+        self.assertIn("--lock", text)
+        self.assertIn("--locked", text)
+        self.assertIn("--reproducible", text)
+        self.assertIn("--hermetic", text)
         self.assertIn("--watch", text)
         self.assertIn("--shell-escape", text)
         self.assertIn("--verbose", text)
         self.assertIn("--no-install", text)
+        self.assertIn("hermetic", text.lower())
         self.assertNotIn("--no-clean", text)
 
     def test_help_and_version_do_not_import_build_runtime_or_watch(self) -> None:
         blocked = {
             "texmini.build": None,
+            "texmini.lockfile": None,
             "texmini.project": None,
             "texmini.reporting": None,
             "texmini.runtime": None,

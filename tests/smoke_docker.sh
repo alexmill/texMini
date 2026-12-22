@@ -33,7 +33,7 @@ run_texmini --entrypoint /bin/sh "$image" -c '
   tex_bin="$(find /opt/TinyTeX/bin -mindepth 1 -maxdepth 1 -type d -print -quit)"
   test -x "${tex_bin}/latexmk"
   test -x "${tex_bin}/pdflatex"
-  PATH="${tex_bin}:$PATH" tlmgr install geometry
+  PATH="${tex_bin}:$PATH" kpsewhich geometry.sty
   PATH="${tex_bin}:$PATH" tlmgr remove --force geometry
 '
 

@@ -20,6 +20,15 @@ from .model import TexMiniError
 CHUNK_SIZE = 1024 * 1024
 DOWNLOAD_ATTEMPTS = 3
 DOWNLOAD_TIMEOUT = 60
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def _allow_local_http(parsed) -> bool:
+    return (
+        os.environ.get("TEXMINI_ALLOW_LOCAL_HTTP") == "1"
+        and parsed.scheme.lower() == "http"
+        and (parsed.hostname or "").lower() in _LOOPBACK_HOSTS
+    )
 
 
 def _safe_url(url: str) -> str:
@@ -32,7 +41,8 @@ def _safe_url(url: str) -> str:
 
 def _validate_download_url(url: str) -> None:
     parsed = urlsplit(url)
-    if parsed.scheme.lower() != "https" or not parsed.hostname:
+    scheme_ok = parsed.scheme.lower() == "https" or _allow_local_http(parsed)
+    if not scheme_ok or not parsed.hostname:
         raise TexMiniError(
             f"Error: texMini refuses a non-HTTPS download URL: {_safe_url(url)}"
         )
@@ -143,6 +153,21 @@ def download(
     raise TexMiniError(f"Error: Download failed for {_safe_url(url)}: {detail}")
 
 
+def _expected_tlpdb_sha256_for_url(url: str) -> str | None:
+    expected_sha256 = os.environ.get("TEXMINI_EXPECTED_TLPDB_SHA256")
+    expected_path = os.environ.get("TEXMINI_EXPECTED_TLPDB_PATH")
+    if not expected_sha256 or not expected_path:
+        return None
+    normalized_expected = "/" + expected_path.lstrip("/")
+    url_path = urlsplit(url).path.rstrip("/")
+    if url_path.endswith(normalized_expected):
+        return expected_sha256
+    # tlmgr retries the plain database if downloading or unpacking the XZ copy fails.
+    if url_path.endswith(("/tlpkg/texlive.tlpdb", "/tlpkg/texlive.tlpdb.xz")):
+        raise TexMiniError(f"Error: Refusing unpinned TeX Live database: {_safe_url(url)}")
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if len(argv) != 2:
@@ -153,7 +178,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     destination, url = argv
     try:
-        download(url, destination)
+        expected_sha256 = _expected_tlpdb_sha256_for_url(url)
+        download(url, destination, expected_sha256=expected_sha256)
     except TexMiniError as error:
         print(error, file=sys.stderr)
         return 1

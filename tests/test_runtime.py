@@ -15,6 +15,11 @@ from texmini import __version__, model, project, runtime
 
 
 class RuntimeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        verification = patch("texmini.runtime.verify_repository_tlpdb")
+        self.verify_tlpdb = verification.start()
+        self.addCleanup(verification.stop)
+
     @staticmethod
     def _write_host_tool(directory: Path, name: str) -> Path:
         path = directory / (f"{name}.bat" if os.name == "nt" else name)
@@ -126,9 +131,17 @@ class RuntimeTest(unittest.TestCase):
     def test_manifest_is_the_complete_pinned_source_of_truth(self) -> None:
         manifest = runtime.load_runtime_manifest()
 
-        self.assertEqual(manifest.schema_version, 1)
+        self.assertEqual(manifest.schema_version, 2)
+        self.assertEqual(manifest.snapshot_id, "tl-2026.08")
         self.assertEqual(manifest.tinytex_version, "2026.08")
-        self.assertEqual(manifest.repository, "https://tlnet.yihui.org")
+        base = "https://tmnet.alexmiller.phd/snapshots/tl-2026.08"
+        self.assertEqual(manifest.repository, f"{base}/tlnet")
+        self.assertEqual(manifest.asset_base_url, f"{base}/tinytex")
+        self.assertEqual(
+            manifest.tlpdb_sha256,
+            "fb1e2d54db008dfdfe892a04432cc53e5521815e47580e2023e3a6e2ee83009c",
+        )
+        self.assertEqual(manifest.tlpdb_path, "tlpkg/texlive.tlpdb.xz")
         self.assertEqual(
             set(manifest.assets),
             {
@@ -445,6 +458,8 @@ class RuntimeTest(unittest.TestCase):
             metadata = json.loads(
                 (root / runtime.RUNTIME_METADATA).read_text(encoding="utf-8")
             )
+            self.assertEqual(metadata["schema_version"], 2)
+            self.assertEqual(metadata["snapshot_id"], "tl-2099.01")
             self.assertEqual(metadata["texmini_version"], __version__)
             self.assertEqual(metadata["tinytex_version"], "2099.01")
             self.assertEqual(metadata["platform"], "test")
@@ -575,9 +590,17 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(resolved, {"custom.sty": "custom-package"})
         arguments = run.call_args.args[0]
         self.assertEqual(arguments[:len(managed_tlmgr)], managed_tlmgr)
-        self.assertEqual(arguments[len(managed_tlmgr):len(managed_tlmgr) + 2], ["--repository", "https://tlnet.yihui.org"])
+        manifest = runtime.load_runtime_manifest()
+        self.verify_tlpdb.assert_called_once_with(
+            manifest.repository, manifest.tlpdb_sha256, manifest.tlpdb_path, reporter=None
+        )
+        self.assertEqual(
+            arguments[len(managed_tlmgr):len(managed_tlmgr) + 3],
+            ["--repository", manifest.repository, "--verify-repo=none"],
+        )
         self.assertEqual(arguments[-1], r"/(?:custom\.sty)$")
         managed_env = run.call_args.kwargs["env"]
+        self.assertEqual(managed_env["TEXMINI_EXPECTED_TLPDB_SHA256"], manifest.tlpdb_sha256)
         self.assertNotIn("TEXLIVE_DOWNLOADER", managed_env)
         self.assertEqual(managed_env["TL_DOWNLOAD_ARGS"], "-m texmini._download")
 

@@ -1,7 +1,11 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "snapshot_id": "tl-2026.08",
   "tinytex_version": "2026.08",
-  "repository": "https://tlnet.yihui.org",
+  "repository": "https://tmnet.alexmiller.phd/snapshots/tl-2026.08/tlnet",
+  "tlpdb_sha256": "fb1e2d54db008dfdfe892a04432cc53e5521815e47580e2023e3a6e2ee83009c",
+  "tlpdb_path": "tlpkg/texlive.tlpdb.xz",
+  "asset_base_url": "https://tmnet.alexmiller.phd/snapshots/tl-2026.08/tinytex",
   "assets": {
     "darwin": {
       "filename": "TinyTeX-1-darwin-v2026.08.tar.xz",

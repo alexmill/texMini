@@ -10,7 +10,14 @@ from pathlib import Path
 from time import monotonic
 
 from ._trace import span
-from .fonts import scalable_font_candidates
+from .fonts import detect_system_font_leaks, scalable_font_candidates
+from .lockfile import (
+    build_project_lock,
+    load_lockfile,
+    lockfile_path,
+    validate_runtime_for_lock,
+    write_lockfile,
+)
 from .recovery import (
     DependencyEvidence, RecoveryPlan, authorize_recovery, MANAGED_FILE_EXTENSIONS,
 )
@@ -23,6 +30,7 @@ from .model import (
     CliConfig,
     FailureKind,
     PrimaryError,
+    ProjectLock,
     TexMiniError,
 )
 from .project import (
@@ -44,12 +52,15 @@ from .reporting import (
 )
 from .runtime import (
     DIRECT_TOOL_PACKAGES,
+    TINYTEX_ENGINE_PACKAGES,
     babel_resource_files,
     ensure_tinytex_engine,
     executable_on_path_with_env,
     install_tinytex_packages,
     install_tinytex_runtime,
+    installed_tinytex_packages,
     is_project_source_reference,
+    load_runtime_manifest,
     managed_executable,
     missing_tinytex_source_files,
     resolve_tinytex_packages,
@@ -93,6 +104,44 @@ JOB_AUX_EXTENSIONS = [*AUX_EXTENSIONS, "xdy"]
 FIXED_AUXILIARY_FILES = ["missfont.log"]
 GENERATED_DIRECTORIES = ["_minted", "_minted-{jobname}"]
 LAYOUT_HOOK_TIMEOUT_SECONDS = 60.0
+DEFAULT_SOURCE_DATE_EPOCH = "0"
+
+
+def resolve_source_date_epoch(source_path: Path) -> str:
+    configured = os.environ.get("SOURCE_DATE_EPOCH")
+    if configured is not None and configured.strip() != "":
+        value = configured.strip()
+        if not value.isdigit():
+            raise TexMiniError(
+                "Error: SOURCE_DATE_EPOCH must be a non-negative integer Unix timestamp."
+            )
+        return value
+    try:
+        probe = subprocess.run(
+            ["git", "log", "-1", "--format=%ct"],
+            cwd=source_path.parent,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        probe = None
+    if probe is not None and probe.returncode == 0:
+        timestamp = probe.stdout.strip()
+        if timestamp.isdigit():
+            return timestamp
+    return DEFAULT_SOURCE_DATE_EPOCH
+
+
+def apply_reproducible_env(env: dict[str, str], source_path: Path) -> dict[str, str]:
+    reproducible_env = env.copy()
+    reproducible_env["SOURCE_DATE_EPOCH"] = resolve_source_date_epoch(source_path)
+    reproducible_env["FORCE_SOURCE_DATE"] = "1"
+    reproducible_env["TZ"] = "UTC"
+    return reproducible_env
 
 
 @dataclass(frozen=True)
@@ -571,13 +620,176 @@ def _local_runtime_names(tex_file: str, managed_root: Path) -> set[str]:
     return local_names
 
 
+def _project_root_for(tex_file: str) -> Path:
+    source_directory = Path(tex_file).resolve().parent
+    project_root = Path.cwd().resolve()
+    try:
+        source_directory.relative_to(project_root)
+    except ValueError:
+        return source_directory
+    return project_root
+
+
+def _install_and_verify_locked_packages(
+    root: Path,
+    lock: ProjectLock,
+    request: BuildRequest,
+    engine: str,
+    env: dict[str, str],
+    reporter: Reporter,
+) -> BuildOutcome | None:
+    installed = installed_tinytex_packages(root, env=env, reporter=reporter)
+    missing_locked = [pkg.name for pkg in lock.packages if pkg.name not in installed]
+
+    if managed_executable(root, engine) is None:
+        engine_pkg = TINYTEX_ENGINE_PACKAGES.get(engine)
+        locked_names = {pkg.name for pkg in lock.packages}
+        if engine_pkg and engine_pkg in locked_names:
+            if engine_pkg not in missing_locked:
+                missing_locked.append(engine_pkg)
+        elif engine_pkg:
+            raise TexMiniError(
+                f"Error: Engine '{engine}' is not installed and its package "
+                f"'{engine_pkg}' is not recorded in texmini.lock. "
+                f"Run `texmini --lock --engine {engine} {request.tex_file}` to update the lockfile."
+            )
+
+    if missing_locked:
+        if not request.auto_install:
+            layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
+            return BuildOutcome(
+                1,
+                monotonic() - request.started_at,
+                pdf_snapshot(layout.pdf_path) != pdf_before,
+                failure_kind=FailureKind.DISABLED,
+                primary_error=PrimaryError(
+                    f"Locked packages are not installed: {', '.join(missing_locked)}"
+                ),
+                layout=layout,
+            )
+        noun = "package" if len(missing_locked) == 1 else "packages"
+        reporter.status(
+            f"Installing {len(missing_locked)} locked {noun} from snapshot "
+            f"{lock.snapshot_id}: {', '.join(missing_locked)}"
+        )
+        install_result = install_tinytex_packages(
+            root,
+            missing_locked,
+            env,
+            reporter,
+            repository=lock.repository,
+            tlpdb_sha256=lock.tlpdb_sha256,
+            tlpdb_path=lock.tlpdb_path,
+        )
+        if install_result.returncode != 0:
+            layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
+            return BuildOutcome(
+                install_result.returncode,
+                monotonic() - request.started_at,
+                pdf_snapshot(layout.pdf_path) != pdf_before,
+                failure_kind=FailureKind.INSTALL_FAILED,
+                layout=layout,
+            )
+        installed = installed_tinytex_packages(root, env=env, reporter=reporter)
+
+    drift: list[str] = []
+    for pkg in lock.packages:
+        if pkg.name not in installed:
+            drift.append(f"{pkg.name} (missing)")
+        elif pkg.revision is not None and installed[pkg.name] != pkg.revision:
+            drift.append(
+                f"{pkg.name} (expected r{pkg.revision}, found r{installed[pkg.name]})"
+            )
+    if drift:
+        raise TexMiniError(
+            f"Error: Managed runtime drifted from texmini.lock: {', '.join(drift)}. "
+            f"Delete {root} to recreate a clean runtime for snapshot "
+            f"'{lock.snapshot_id}', or run `texmini --lock {request.tex_file}` to update the lockfile."
+        )
+
+    if managed_executable(root, engine) is None:
+        raise TexMiniError(
+            f"Error: Locked runtime does not provide the '{engine}' engine at {root}."
+        )
+    return None
+
+
 def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
-    root = tinytex_root()
+    lock: ProjectLock | None = None
+    manifest = load_runtime_manifest()
+    effective_shell_escape = (
+        request.shell_escape or "-shell-escape" in request.latexmk_args
+    )
+    engine = request.engine
+
+    if request.locked:
+        lock = load_lockfile(lockfile_path(request.tex_file))
+        if (
+            request.explicit_engine is not None
+            and request.explicit_engine != lock.engine
+        ):
+            raise TexMiniError(
+                f"Error: --engine {request.explicit_engine} conflicts with "
+                f"texmini.lock engine '{lock.engine}'."
+            )
+        engine = lock.engine
+        if effective_shell_escape and not lock.shell_escape:
+            raise TexMiniError(
+                "Error: --shell-escape is not permitted by texmini.lock "
+                "(shell_escape is false). Re-lock with `texmini --lock --shell-escape` "
+                "if external command execution is required."
+            )
+        root = tinytex_root(lock.snapshot_id)
+        validate_runtime_for_lock(root, lock, manifest)
+    else:
+        root = tinytex_root()
+
+    host_leaks: list[str] = []
+    if request.reproducible and effective_shell_escape:
+        host_leaks.append(
+            "--shell-escape permits arbitrary external commands outside the managed TeX runtime"
+        )
+        if request.locked:
+            layout = default_build_layout(request.tex_file)
+            return BuildOutcome(
+                1,
+                monotonic() - request.started_at,
+                False,
+                failure_kind=FailureKind.HERMETIC_VIOLATION,
+                primary_error=PrimaryError(
+                    "Hermetic locked build rejected: --shell-escape is disallowed "
+                    "with --reproducible --locked"
+                ),
+                layout=layout,
+                host_leaks=tuple(host_leaks),
+            )
+
     install_tinytex_runtime(root, reporter)
     env = tinytex_env(root)
-    if request.auto_install:
-        ensure_tinytex_engine(root, request.engine, env, reporter)
-    elif managed_executable(root, request.engine) is None:
+    if request.reproducible:
+        env = apply_reproducible_env(env, Path(request.tex_file).resolve())
+
+    if lock is not None:
+        locked_request = BuildRequest(
+            engine,
+            request.auto_install,
+            request.tex_file,
+            request.latexmk_args,
+            request.started_at,
+            lock=request.lock,
+            locked=request.locked,
+            reproducible=request.reproducible,
+            shell_escape=effective_shell_escape,
+            explicit_engine=request.explicit_engine,
+        )
+        locked_failure = _install_and_verify_locked_packages(
+            root, lock, locked_request, engine, env, reporter
+        )
+        if locked_failure is not None:
+            return locked_failure
+    elif request.auto_install:
+        ensure_tinytex_engine(root, engine, env, reporter)
+    elif managed_executable(root, engine) is None:
         layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
         return BuildOutcome(
             1,
@@ -585,12 +797,25 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             pdf_snapshot(layout.pdf_path) != pdf_before,
             failure_kind=FailureKind.DISABLED,
             primary_error=PrimaryError(
-                f"{request.engine} is not installed in TinyTeX; "
+                f"{engine} is not installed in TinyTeX; "
                 "rerun without --no-install to install it"
             ),
             layout=layout,
         )
-    requirements = analyze_source_requirements(request.tex_file)
+
+    effective_request = BuildRequest(
+        engine,
+        request.auto_install,
+        request.tex_file,
+        request.latexmk_args,
+        request.started_at,
+        lock=request.lock,
+        locked=request.locked,
+        reproducible=request.reproducible,
+        shell_escape=effective_shell_escape,
+        explicit_engine=request.explicit_engine,
+    )
+    requirements = analyze_source_requirements(effective_request.tex_file)
     source_files = list(requirements.files)
     project_owned_files = {
         file_name
@@ -601,15 +826,17 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
         for path in requirements.sources
         if path.suffix.lower() in {".sty", ".cls", ".bst", ".bbx", ".cbx", ".fd", ".ldf"}
     }
-    project_owned_files.update(_local_runtime_names(request.tex_file, root))
+    project_owned_files.update(_local_runtime_names(effective_request.tex_file, root))
     if (
         "repstopdf" in requirements.tools
         and executable_on_path_with_env("gs", env) is None
     ):
-        layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
+        layout, pdf_before = resolve_layout_and_snapshot(
+            effective_request, env, reporter
+        )
         return BuildOutcome(
             1,
-            monotonic() - request.started_at,
+            monotonic() - effective_request.started_at,
             pdf_snapshot(layout.pdf_path) != pdf_before,
             failure_kind=FailureKind.ORDINARY,
             primary_error=PrimaryError(
@@ -618,11 +845,13 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             ),
             layout=layout,
         )
-    if requirements.uses_minted and "-shell-escape" not in request.latexmk_args:
-        layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
+    if requirements.uses_minted and "-shell-escape" not in effective_request.latexmk_args:
+        layout, pdf_before = resolve_layout_and_snapshot(
+            effective_request, env, reporter
+        )
         return BuildOutcome(
             1,
-            monotonic() - request.started_at,
+            monotonic() - effective_request.started_at,
             pdf_snapshot(layout.pdf_path) != pdf_before,
             failure_kind=FailureKind.ORDINARY,
             primary_error=PrimaryError(
@@ -638,22 +867,40 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
     attempted_packages: set[str] = set()
     install_rounds = 0
 
-    if not request.auto_install and missing_tools:
-        layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
+    if effective_request.locked and missing_tools:
+        layout, pdf_before = resolve_layout_and_snapshot(
+            effective_request, env, reporter
+        )
         tool = missing_tools[0]
         return BuildOutcome(
             1,
-            monotonic() - request.started_at,
+            monotonic() - effective_request.started_at,
+            pdf_snapshot(layout.pdf_path) != pdf_before,
+            failure_kind=FailureKind.LOCK_DRIFT,
+            primary_error=PrimaryError(
+                f"{tool} is required by the document but is not in texmini.lock"
+            ),
+            layout=layout,
+        )
+
+    if not effective_request.auto_install and missing_tools:
+        layout, pdf_before = resolve_layout_and_snapshot(
+            effective_request, env, reporter
+        )
+        tool = missing_tools[0]
+        return BuildOutcome(
+            1,
+            monotonic() - effective_request.started_at,
             pdf_snapshot(layout.pdf_path) != pdf_before,
             failure_kind=FailureKind.DISABLED,
             primary_error=PrimaryError(f"{tool} is required but not installed"),
             layout=layout,
         )
 
-    if request.auto_install:
+    if effective_request.auto_install and not effective_request.locked:
         source_missing = missing_tinytex_source_files(
             root,
-            request.tex_file,
+            effective_request.tex_file,
             env,
             source_files,
             source_paths=requirements.sources,
@@ -661,7 +908,7 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             reporter=reporter,
         )
         if source_missing or missing_tools:
-            reporter.status(f"Analyzing {request.tex_file}...")
+            reporter.status(f"Analyzing {effective_request.tex_file}...")
         source_resolved = (
             resolve_tinytex_packages(root, source_missing, env=env, reporter=reporter)
             if source_missing
@@ -670,7 +917,7 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
         initial_plan = _dependency_plan(
             root, {name: ("source declaration", "lookup") for name in source_missing},
             source_resolved, project_owned_files, list(requirements.tools),
-            auto_install=request.auto_install, attempted=attempted_packages, reporter=reporter,
+            auto_install=effective_request.auto_install, attempted=attempted_packages, reporter=reporter,
         )
         initial_packages = list(initial_plan.packages)
         show_resolution_mappings(source_resolved, reporter)
@@ -686,11 +933,11 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             install_rounds += 1
             if install_result.returncode != 0:
                 layout, pdf_before = resolve_layout_and_snapshot(
-                    request, env, reporter
+                    effective_request, env, reporter
                 )
                 return BuildOutcome(
                     install_result.returncode,
-                    monotonic() - request.started_at,
+                    monotonic() - effective_request.started_at,
                     pdf_snapshot(layout.pdf_path) != pdf_before,
                     failure_kind=FailureKind.INSTALL_FAILED,
                     layout=layout,
@@ -706,14 +953,18 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
                     f"provide: {', '.join(unavailable_tools)}."
                 )
 
-    reporter.status(f"Compiling {request.tex_file}...")
-    if runtime_supports_layout_hook(root) and not synctex_enabled(
-        request.latexmk_args
+    reporter.status(f"Compiling {effective_request.tex_file}...")
+    force_compile = effective_request.reproducible
+    if (
+        not force_compile
+        and not effective_request.lock
+        and runtime_supports_layout_hook(root)
+        and not synctex_enabled(effective_request.latexmk_args)
     ):
         observation = run_tinytex_compile_with_layout(
-            request.engine,
-            request.latexmk_args,
-            request.tex_file,
+            effective_request.engine,
+            effective_request.latexmk_args,
+            effective_request.tex_file,
             root,
             env=env,
             reporter=reporter,
@@ -724,22 +975,32 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             layout = observation.layout
             pdf_before = observation.pdf_before
         else:
-            layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
+            layout, pdf_before = resolve_layout_and_snapshot(
+                effective_request, env, reporter
+            )
             result = run_tinytex_compile(
-                request.engine,
-                request.latexmk_args,
+                effective_request.engine,
+                effective_request.latexmk_args,
                 root,
                 env=env,
                 reporter=reporter,
                 cwd=Path.cwd(),
             )
     else:
-        layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
+        layout, pdf_before = resolve_layout_and_snapshot(
+            effective_request, env, reporter
+        )
+        needs_fls = (
+            effective_request.lock
+            and not (layout.aux_dir / f"{layout.jobname}.fls").is_file()
+        )
         result = run_tinytex_compile(
-            request.engine,
-            request.latexmk_args,
+            effective_request.engine,
+            effective_request.latexmk_args,
             root,
-            force=synctex_artifact_requested(request.latexmk_args, layout),
+            force=force_compile
+            or needs_fls
+            or synctex_artifact_requested(effective_request.latexmk_args, layout),
             env=env,
             reporter=reporter,
             cwd=Path.cwd(),
@@ -749,8 +1010,8 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             "Previous failed build state found; rerunning TeX for fresh diagnostics."
         )
         result = run_tinytex_compile(
-            request.engine,
-            request.latexmk_args,
+            effective_request.engine,
+            effective_request.latexmk_args,
             root,
             force=True,
             env=env,
@@ -765,14 +1026,14 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
         file_evidence = {
             name: ("TeX missing-file diagnostic", "diagnostic") for name in missing_files
         }
-        if request.engine == "pdflatex":
+        if effective_request.engine == "pdflatex":
             font_candidates = scalable_font_candidates(
                 root, layout.log_path,
                 layout.aux_dir / f"{layout.jobname}.fls", requirements.sources,
             )
             if font_candidates:
                 for file_name in missing_tinytex_source_files(
-                    root, request.tex_file, source_files=font_candidates,
+                    root, effective_request.tex_file, source_files=font_candidates,
                     env=env, source_paths=requirements.sources, reporter=reporter,
                 ):
                     file_evidence[file_name] = (
@@ -783,10 +1044,10 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
         candidates = babel_language_candidates(layout.log_path)
         if candidates:
             candidates = babel_resource_files(
-                root, request.tex_file, candidates, env=env, reporter=reporter,
+                root, effective_request.tex_file, candidates, env=env, reporter=reporter,
             )
             for file_name in missing_tinytex_source_files(
-                root, request.tex_file, source_files=candidates,
+                root, effective_request.tex_file, source_files=candidates,
                 env=env, source_paths=requirements.sources, reporter=reporter,
             ):
                 file_evidence[file_name] = (
@@ -796,7 +1057,7 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
                     missing_files.append(file_name)
         for missing_file in missing_tinytex_source_files(
             root,
-            request.tex_file,
+            effective_request.tex_file,
             env,
             source_files,
             source_paths=requirements.sources,
@@ -809,7 +1070,25 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
         requested_tools = [*log_tools, *requirements.tools]
         last_missing_files = missing_files
 
-        if not request.auto_install:
+        if effective_request.locked:
+            unlocked_files = [
+                file_name
+                for file_name in missing_files
+                if file_name not in project_owned_files
+            ]
+            unlocked_tools = [
+                tool
+                for tool in requested_tools
+                if managed_executable(root, tool) is None
+            ]
+            failure_kind = (
+                FailureKind.LOCK_DRIFT
+                if unlocked_files or unlocked_tools
+                else FailureKind.ORDINARY
+            )
+            break
+
+        if not effective_request.auto_install:
             failure_kind = (
                 FailureKind.DISABLED
                 if missing_files or any(
@@ -837,13 +1116,13 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
         ]
         plan = _dependency_plan(
             root, file_evidence, resolved, project_owned_files, requested_tools,
-            auto_install=request.auto_install, attempted=attempted_packages, reporter=reporter,
+            auto_install=effective_request.auto_install, attempted=attempted_packages, reporter=reporter,
         )
         packages = list(plan.packages)
         if not packages:
             if last_unmapped_files:
                 failure_kind = FailureKind.UNMAPPED
-            elif primary_latex_error(layout.log_path, request.tex_file, missing_files):
+            elif primary_latex_error(layout.log_path, effective_request.tex_file, missing_files):
                 failure_kind = FailureKind.ORDINARY
             else:
                 failure_kind = FailureKind.UNIDENTIFIED
@@ -868,7 +1147,7 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
         if install_result.returncode != 0:
             return BuildOutcome(
                 install_result.returncode,
-                monotonic() - request.started_at,
+                monotonic() - effective_request.started_at,
                 pdf_snapshot(layout.pdf_path) != pdf_before,
                 failure_kind=FailureKind.INSTALL_FAILED,
                 missing_files=tuple(missing_files),
@@ -879,13 +1158,13 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
                     if file_name in project_owned_files
                 ),
                 primary_error=primary_latex_error(
-                    layout.log_path, request.tex_file, missing_files
+                    layout.log_path, effective_request.tex_file, missing_files
                 ),
                 layout=layout,
             )
         result = run_tinytex_compile(
-            request.engine,
-            request.latexmk_args,
+            effective_request.engine,
+            effective_request.latexmk_args,
             root,
             force=True,
             env=env,
@@ -895,7 +1174,7 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
     else:
         failure_kind = None
 
-    elapsed = monotonic() - request.started_at
+    elapsed = monotonic() - effective_request.started_at
     pdf_after = pdf_snapshot(layout.pdf_path)
     pdf_changed = pdf_after != pdf_before
     if result.returncode == 0:
@@ -911,7 +1190,61 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
                 ),
                 layout=layout,
             )
-        return BuildOutcome(0, elapsed, pdf_changed, layout=layout)
+
+        if effective_request.reproducible:
+            leaked_fonts = detect_system_font_leaks(
+                root,
+                layout.aux_dir / f"{layout.jobname}.fls",
+                layout.log_path,
+                project_root=_project_root_for(effective_request.tex_file),
+            )
+            for font_path in leaked_fonts:
+                host_leaks.append(
+                    f"Loaded OS system font outside managed runtime: {font_path}"
+                )
+            if host_leaks:
+                if effective_request.locked:
+                    return BuildOutcome(
+                        1,
+                        elapsed,
+                        pdf_changed,
+                        failure_kind=FailureKind.HERMETIC_VIOLATION,
+                        primary_error=PrimaryError(
+                            f"Hermetic locked build rejected: {host_leaks[0]}"
+                        ),
+                        layout=layout,
+                        host_leaks=tuple(host_leaks),
+                    )
+                for leak in host_leaks:
+                    reporter.warning(f"Warning: Host-environment leak: {leak}")
+
+        written_lock: Path | None = None
+        if effective_request.lock:
+            warnings = document_warnings(layout.log_path)
+            if not incomplete_document_warnings(warnings):
+                project_lock = build_project_lock(
+                    root,
+                    layout,
+                    manifest,
+                    effective_request.engine,
+                    effective_shell_escape,
+                    requirements,
+                    attempted_packages,
+                    env=env,
+                    reporter=reporter,
+                )
+                written_lock = write_lockfile(
+                    lockfile_path(effective_request.tex_file), project_lock
+                )
+
+        return BuildOutcome(
+            0,
+            elapsed,
+            pdf_changed,
+            layout=layout,
+            host_leaks=tuple(host_leaks),
+            lockfile_written=written_lock,
+        )
     return BuildOutcome(
         result.returncode,
         elapsed,
@@ -925,7 +1258,7 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             if file_name in project_owned_files
         ),
         primary_error=primary_latex_error(
-            layout.log_path, request.tex_file, last_missing_files
+            layout.log_path, effective_request.tex_file, last_missing_files
         ),
         layout=layout,
     )
@@ -939,6 +1272,12 @@ def run_tinytex_backend(
     latexmk_args: list[str],
     started_at: float | None = None,
     reporter: Reporter | None = None,
+    *,
+    lock: bool = False,
+    locked: bool = False,
+    reproducible: bool = False,
+    shell_escape: bool = False,
+    explicit_engine: str | None = None,
 ) -> BuildOutcome:
     started_at = monotonic() if started_at is None else started_at
     reporter = reporter or Reporter(verbose)
@@ -948,8 +1287,19 @@ def run_tinytex_backend(
         tex_file,
         latexmk_args,
         started_at,
+        lock=lock,
+        locked=locked,
+        reproducible=reproducible,
+        shell_escape=shell_escape,
+        explicit_engine=explicit_engine,
     )
-    with span("document_build", engine=engine, auto_install=auto_install) as trace:
+    with span(
+        "document_build",
+        engine=engine,
+        auto_install=auto_install,
+        locked=locked,
+        reproducible=reproducible,
+    ) as trace:
         outcome = _run_build(request, reporter)
         trace["returncode"] = outcome.returncode
         trace["failure_kind"] = (
@@ -961,7 +1311,10 @@ def run_tinytex_backend(
 def run_document_build(
     config: CliConfig, tex_file: str, reporter: Reporter
 ) -> BuildOutcome:
-    engine = resolve_engine(config.engine, tex_file, reporter)
+    if config.locked and config.engine is None:
+        engine = load_lockfile(lockfile_path(tex_file)).engine
+    else:
+        engine = resolve_engine(config.engine, tex_file, reporter)
     check_bibliography(tex_file, config.bib_files, reporter)
     return run_tinytex_backend(
         engine,
@@ -971,6 +1324,11 @@ def run_document_build(
         config.latexmk_args,
         monotonic(),
         reporter,
+        lock=config.lock,
+        locked=config.locked,
+        reproducible=config.reproducible,
+        shell_escape=config.shell_escape,
+        explicit_engine=config.engine,
     )
 
 
@@ -1009,6 +1367,8 @@ def report_build_result(
             )
     else:
         reporter.status(f"{layout.display_pdf} is up to date ({elapsed})")
+    if outcome.lockfile_written is not None:
+        reporter.status(f"Wrote {layout._display_path(outcome.lockfile_written)}")
     if clean:
         cleanup_auxiliary_files(tex_file, layout)
         reporter.status("Removed auxiliary build files.")

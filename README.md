@@ -86,9 +86,9 @@ causes texMini to:
 
 For a path such as `docs/paper.tex`, texMini uses `latexmk -cd`, so sibling bibliographies, included files, logs, auxiliary state, and `paper.pdf` remain with the source. A root-level `latexmkrc` still loads and can configure the project.
 
-Package mappings are cached in `~/.texmini/package-map.json`. Package installation modifies only texMini's private TinyTeX tree.
+Package mappings are cached per snapshot in `~/.texmini/runtimes/<snapshot_id>/package-map.json`. Package installation modifies only texMini's private TinyTeX tree.
 
-The runtime metadata in `~/.texmini/TinyTeX/.texmini-runtime.json` records its source release and artifact digest. texMini preserves existing managed runtimes because they may contain user-installed packages. Delete `~/.texmini/TinyTeX` and run texMini again when you intentionally want to recreate it from the pinned baseline.
+Each managed runtime lives under `~/.texmini/runtimes/<snapshot_id>/TinyTeX` with metadata in `.texmini-runtime.json` recording its snapshot ID, source release, repository, and digests. Keeping runtimes snapshot-scoped prevents drift across texMini releases and projects. Legacy `~/.texmini/TinyTeX` directories are detected and left untouched.
 
 If a directory contains exactly one top-level `.tex` document, the filename is optional:
 
@@ -119,7 +119,10 @@ texmini paper.tex references.bib
 
 Options:
 
-- `--engine ENGINE`: select `pdflatex`, `lualatex`, or `xelatex`.
+- `--engine ENGINE`: select `pdflatex` (hermetic default), `lualatex`, or `xelatex`.
+- `--lock`: write or update `texmini.lock` beside the root `.tex` file after a successful build.
+- `--locked`: build strictly from `texmini.lock` (single-shot batched install, revision verification, fail on drift).
+- `--reproducible` (`--hermetic`): set deterministic PDF timestamps (`SOURCE_DATE_EPOCH`, `FORCE_SOURCE_DATE=1`, `TZ=UTC`) and check for host-environment leaks.
 - `--clean`: remove supported auxiliary files after a successful build.
 - `--watch`: rebuild when project files change without launching a PDF viewer. `-pvc` is an alias.
 - `--shell-escape`: permit the document to run external commands. `-shell-escape` is an alias.
@@ -198,7 +201,7 @@ Watch mode does not open or manage a viewer. It cannot be combined with `--clean
 
 ## Engines and editor directives
 
-The default engine is pdfLaTeX. Projects can select LuaLaTeX or XeLaTeX through either common magic-comment form:
+`pdfLaTeX` is the default engine and texMini's **fully self-contained hermetic tier**: it relies solely on the managed TeX Live tree with zero host OS font or external binary dependencies. `lualatex` and `xelatex` remain supported as opt-in engines via `--engine` or editor magic comments:
 
 ```tex
 % !TeX program = lualatex
@@ -275,15 +278,31 @@ texMini combines conventional TeX compatibility with a disposable and portable c
 | [Overleaf](https://www.overleaf.com/) | Builds projects supported by its hosted TeX environment | A large package set is supplied by the service | No local TeX installation | The build environment is remote and controlled by the service |
 | [Typst](https://typst.app/) | LaTeX projects must be rewritten | Uses Typst packages rather than TeX Live packages | A simple executable and package cache | It is a different document language, not a LaTeX compiler |
 
-## Reproducibility boundary
+## Reproducibility and `texmini.lock`
 
-Each texMini release packages a manifest that pins the TinyTeX release, official platform filenames, and SHA-256 digests. Use an exact texMini version when the bootstrap baseline must remain fixed:
+The [runtime manifest](src/texmini/runtime_manifest.json) pins the TinyTeX baseline for each platform and the SHA-256 of the TeX Live package database. The `tl-2026.08` snapshot hosts both on the [frozen mirror](docs/r2-mirror.md). texMini checks the database before invoking `tlmgr` and again on download, so annual TeX Live releases and signing key expiry do not change the package set.
+
+### Project lockfiles (`texmini.lock`)
+
+Pin a project's exact snapshot, engine, and TeX Live package revisions beside its root document:
 
 ```bash
-uvx texmini==0.6.3 paper.tex
+texmini --lock paper.tex
 ```
 
-Adaptive packages are installed from the live TeX Live repository by upstream `tlmgr`. Their revisions can change over time, so this release does not promise identical grown runtimes or bit-for-bit identical PDFs. texMini does not silently replace an existing managed runtime, even when it was created by an older texMini version, because that directory is user state and may contain additional packages.
+On a fresh machine or in CI, reproduce the exact dependency closure in a single batched `tlmgr install` call without silent drift:
+
+```bash
+texmini --locked --reproducible paper.tex
+```
+
+- `--locked` verifies the snapshot ID, `tlpdb_sha256`, and exact installed `tlmgr` package revisions, failing cleanly if the document requires an unlocked package or the runtime has drifted.
+- `--reproducible` (alias `--hermetic`) sets `SOURCE_DATE_EPOCH` (the environment value, Git commit timestamp, or `0`), `FORCE_SOURCE_DATE=1`, and `TZ=UTC`. With identical inputs and a fixed epoch, pdfLaTeX can reproduce the same PDF bytes on the same platform. For different operating systems or CPUs, use the [pinned Docker command](#optional-docker). Shell escape and XeLaTeX/LuaLaTeX system fonts outside the managed runtime and project trigger warnings that become errors with `--locked`.
+- Without `--locked`, existing workflows remain backwards compatible and adaptive package installation continues to work as before.
+
+### Self-hosting an immutable Cloudflare R2 mirror
+
+You can freeze a TeX Live `tlnet` snapshot (and optional TinyTeX baseline assets) to Cloudflare R2 or any S3-compatible bucket—for example under `https://tmnet.alexmiller.phd`—using [`scripts/sync_tlnet_snapshot.py`](scripts/sync_tlnet_snapshot.py). See [Hosting an Immutable TeX Live Snapshot on Cloudflare R2](docs/r2-mirror.md) for the bucket layout and sync command, or point any build at your mirror with `TEXMINI_REPOSITORY`.
 
 ## Optional Docker
 
@@ -294,6 +313,14 @@ docker run --rm -v texmini-runtime:/opt/TinyTeX -v "${PWD}:/work" ghcr.io/alexmi
 ```
 
 The image uses the same pinned provisioning path as native texMini. The named volume preserves packages across runs; omit it for a disposable runtime or remove it with `docker volume rm texmini-runtime`.
+
+For byte-identical pdfLaTeX output across macOS, Linux, and Windows, use the same Linux/amd64 image on every CPU. Replace `<digest>` with the published image digest and keep it alongside `texmini.lock`. Run from a clean checkout with identical input bytes and the same `SOURCE_DATE_EPOCH` on each host.
+
+```bash
+docker run --rm --platform linux/amd64 -v "${PWD}:/work" \
+  -e SOURCE_DATE_EPOCH=1767225600 \
+  "ghcr.io/alexmill/texmini@sha256:<digest>" --locked --reproducible paper.tex
+```
 
 ## Compatibility and limitations
 
@@ -312,8 +339,10 @@ texMini targets ordinary projects that build with real TeX Live, `latexmk`, and 
 - `TEXMINI_ENGINE`: default engine; defaults to `pdflatex`.
 - `TEXMINI_CLEAN=true`: remove supported auxiliary files after successful builds.
 - `TEXMINI_AUTO_INSTALL=false`: disable document-driven package installation.
-- `TEXMINI_TINYTEX_ROOT`: managed TinyTeX directory; defaults to `~/.texmini/TinyTeX`.
-- `TEXMINI_PACKAGE_MAP`: package mapping cache; defaults to `~/.texmini/package-map.json`.
+- `TEXMINI_REPRODUCIBLE=true`: enable deterministic PDF timestamps and host-leak checks.
+- `TEXMINI_REPOSITORY`: override the pinned TeX Live `tlnet` repository URL (HTTPS).
+- `TEXMINI_TINYTEX_ROOT`: managed TinyTeX directory; defaults to `~/.texmini/runtimes/<snapshot_id>/TinyTeX`.
+- `TEXMINI_PACKAGE_MAP`: package mapping cache; defaults to `~/.texmini/runtimes/<snapshot_id>/package-map.json`.
 
 ## Examples
 

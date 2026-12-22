@@ -19,7 +19,9 @@ class TexMiniError(Exception):
 class FailureKind(str, Enum):
     CEILING = "ceiling"
     DISABLED = "disabled"
+    HERMETIC_VIOLATION = "hermetic_violation"
     INSTALL_FAILED = "install_failed"
+    LOCK_DRIFT = "lock_drift"
     ORDINARY = "ordinary"
     UNIDENTIFIED = "unidentified"
     UNMAPPED = "unmapped"
@@ -43,6 +45,9 @@ class CliConfig:
     latexmk_args: list[str]
     bib_files: list[str]
     tex_file: str | None
+    lock: bool = False
+    locked: bool = False
+    reproducible: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,12 +100,36 @@ class SourceRequirements:
 
 
 @dataclass(frozen=True)
+class LockedPackage:
+    name: str
+    revision: int | None = None
+
+
+@dataclass(frozen=True)
+class ProjectLock:
+    schema_version: int
+    texmini_version: str
+    snapshot_id: str
+    repository: str
+    tlpdb_sha256: str | None
+    tlpdb_path: str
+    engine: str
+    shell_escape: bool
+    packages: tuple[LockedPackage, ...]
+
+
+@dataclass(frozen=True)
 class BuildRequest:
     engine: str
     auto_install: bool
     tex_file: str
     latexmk_args: list[str]
     started_at: float
+    lock: bool = False
+    locked: bool = False
+    reproducible: bool = False
+    shell_escape: bool = False
+    explicit_engine: str | None = None
 
 
 @dataclass
@@ -114,6 +143,8 @@ class BuildOutcome:
     project_files: tuple[str, ...] | None = None
     primary_error: PrimaryError | None = None
     layout: BuildLayout | None = None
+    host_leaks: tuple[str, ...] = ()
+    lockfile_written: Path | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.failure_kind, str):

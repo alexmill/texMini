@@ -29,6 +29,10 @@ if TYPE_CHECKING:
 
 TINYTEX_RELEASE_BASE = "https://github.com/rstudio/tinytex-releases/releases/download"
 RUNTIME_METADATA = ".texmini-runtime.json"
+DEFAULT_TLPDB_PATH = "tlpkg/texlive.tlpdb.xz"
+ALLOWED_TLPDB_PATHS = frozenset({"tlpkg/texlive.tlpdb.xz", "tlpkg/texlive.tlpdb"})
+SNAPSHOT_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 TLMGR_SEARCH_CHUNK_FILES = 32
 TLMGR_SEARCH_PATTERN_CHARACTERS = 4000
 LAYOUT_HOOK_TINYTEX_VERSIONS = frozenset({"2026.08"})
@@ -39,6 +43,32 @@ RUNTIME_ASSET_FORMATS = {
     "linuxmusl-x86_64": "tar.xz",
     "windows-x86_64": "windows-sfx",
 }
+_TEXLIVE_ARCH_SUFFIXES = frozenset(
+    {
+        "aarch64-linux",
+        "amd64-freebsd",
+        "amd64-netbsd",
+        "armhf-linux",
+        "i386-freebsd",
+        "i386-linux",
+        "i386-netbsd",
+        "i386-solaris",
+        "universal-darwin",
+        "win32",
+        "windows",
+        "x86_64-cygwin",
+        "x86_64-darwin",
+        "x86_64-darwinlegacy",
+        "x86_64-linux",
+        "x86_64-linuxmusl",
+        "x86_64-solaris",
+    }
+)
+_verified_tlpdbs: set[tuple[str, str, str]] = set()
+
+
+def clear_verified_tlpdb_cache() -> None:
+    _verified_tlpdbs.clear()
 
 
 def download(
@@ -62,32 +92,81 @@ class RuntimeManifest:
     tinytex_version: str
     repository: str
     assets: Mapping[str, RuntimeAsset]
+    snapshot_id: str = ""
+    tlpdb_sha256: str | None = None
+    tlpdb_path: str = DEFAULT_TLPDB_PATH
+    asset_base_url: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.snapshot_id:
+            object.__setattr__(self, "snapshot_id", f"tl-{self.tinytex_version}")
+
+
+def _validate_https_url(value: object, label: str, invalid) -> str:
+    from urllib.parse import urlsplit
+
+    if not isinstance(value, str):
+        raise invalid(f"{label} must be an HTTPS URL")
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme.lower() != "https"
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise invalid(f"{label} must be an HTTPS URL without credentials")
+    return value
 
 
 def _parse_runtime_manifest(data: object) -> RuntimeManifest:
-    from urllib.parse import urlsplit
-
     def invalid(detail: str) -> TexMiniError:
         return TexMiniError(f"Error: Invalid TinyTeX runtime manifest: {detail}.")
 
-    if not isinstance(data, dict) or data.get("schema_version") != 1:
+    if not isinstance(data, dict):
+        raise invalid("unsupported schema")
+    schema_version = data.get("schema_version")
+    if schema_version not in {1, 2}:
         raise invalid("unsupported schema")
     tinytex_version = data.get("tinytex_version")
     if not isinstance(tinytex_version, str) or re.fullmatch(
         r"[0-9]{4}\.[0-9]{2}", tinytex_version
     ) is None:
         raise invalid("tinytex_version must use YYYY.MM")
-    repository = data.get("repository")
-    if not isinstance(repository, str):
-        raise invalid("repository must be an HTTPS URL")
-    parsed_repository = urlsplit(repository)
-    if (
-        parsed_repository.scheme.lower() != "https"
-        or not parsed_repository.netloc
-        or parsed_repository.username is not None
-        or parsed_repository.password is not None
-    ):
-        raise invalid("repository must be an HTTPS URL without credentials")
+    repository = _validate_https_url(data.get("repository"), "repository", invalid)
+
+    if schema_version == 2:
+        snapshot_id = data.get("snapshot_id")
+        if (
+            not isinstance(snapshot_id, str)
+            or SNAPSHOT_ID_PATTERN.fullmatch(snapshot_id) is None
+            or ".." in snapshot_id
+        ):
+            raise invalid("snapshot_id must be a safe identifier")
+        tlpdb_sha256 = data.get("tlpdb_sha256")
+        if tlpdb_sha256 is not None and (
+            not isinstance(tlpdb_sha256, str)
+            or SHA256_PATTERN.fullmatch(tlpdb_sha256) is None
+        ):
+            raise invalid(
+                "tlpdb_sha256 must be null or 64 lowercase hexadecimal digits"
+            )
+        tlpdb_path = data.get("tlpdb_path", DEFAULT_TLPDB_PATH)
+        if not isinstance(tlpdb_path, str) or tlpdb_path not in ALLOWED_TLPDB_PATHS:
+            raise invalid(
+                "tlpdb_path must be tlpkg/texlive.tlpdb.xz or tlpkg/texlive.tlpdb"
+            )
+        raw_asset_base = data.get("asset_base_url")
+        asset_base_url = (
+            None
+            if raw_asset_base is None
+            else _validate_https_url(raw_asset_base, "asset_base_url", invalid)
+        )
+    else:
+        snapshot_id = f"tl-{tinytex_version}"
+        tlpdb_sha256 = None
+        tlpdb_path = DEFAULT_TLPDB_PATH
+        asset_base_url = None
+
     raw_assets = data.get("assets")
     if not isinstance(raw_assets, dict) or set(raw_assets) != set(
         RUNTIME_ASSET_FORMATS
@@ -115,19 +194,21 @@ def _parse_runtime_manifest(data: object) -> RuntimeManifest:
         asset_format = raw_asset["format"]
         if filename != expected_filenames[key]:
             raise invalid(f"{key} filename does not match the pinned version")
-        if not isinstance(digest, str) or re.fullmatch(
-            r"[0-9a-f]{64}", digest
-        ) is None:
+        if not isinstance(digest, str) or SHA256_PATTERN.fullmatch(digest) is None:
             raise invalid(f"{key} sha256 must be 64 lowercase hexadecimal digits")
         if asset_format != expected_format:
             raise invalid(f"{key} format must be {expected_format}")
         assets[key] = RuntimeAsset(filename, digest, asset_format)
 
     return RuntimeManifest(
-        schema_version=1,
+        schema_version=schema_version,
         tinytex_version=tinytex_version,
         repository=repository,
         assets=MappingProxyType(assets),
+        snapshot_id=snapshot_id,
+        tlpdb_sha256=tlpdb_sha256,
+        tlpdb_path=tlpdb_path,
+        asset_base_url=asset_base_url,
     )
 
 
@@ -151,21 +232,51 @@ def load_runtime_manifest() -> RuntimeManifest:
         return _load_runtime_manifest()
 
 
+def effective_repository(
+    manifest: RuntimeManifest | None = None,
+    override: str | None = None,
+) -> str:
+    from ._download import _validate_download_url
+
+    env_repo = os.environ.get("TEXMINI_REPOSITORY", "").strip()
+    if env_repo:
+        repo = env_repo
+    elif override:
+        repo = override.strip()
+    else:
+        repo = (manifest or load_runtime_manifest()).repository
+    _validate_download_url(repo)
+    return repo.rstrip("/")
+
+
+def read_runtime_metadata(root: Path) -> dict[str, object] | None:
+    import json
+
+    metadata_path = root / RUNTIME_METADATA
+    if not metadata_path.is_file():
+        return None
+    try:
+        with metadata_path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def runtime_supports_layout_hook(root: Path) -> bool:
     if os.environ.get("TEXMINI_DISABLE_LAYOUT_HOOK"):
         return False
+    metadata = read_runtime_metadata(root)
+    if metadata is None:
+        return False
     try:
-        import json
-
-        with (root / RUNTIME_METADATA).open("r", encoding="utf-8") as handle:
-            metadata = json.load(handle)
         manifest = load_runtime_manifest()
         platform_key = str(metadata["platform"])
         asset = manifest.assets[platform_key]
-    except (KeyError, OSError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError):
         return False
     return (
-        metadata.get("schema_version") == 1
+        metadata.get("schema_version") in {1, 2}
         and metadata.get("tinytex_version") in LAYOUT_HOOK_TINYTEX_VERSIONS
         and metadata.get("tinytex_version") == manifest.tinytex_version
         and metadata.get("asset") == asset.filename
@@ -174,8 +285,19 @@ def runtime_supports_layout_hook(root: Path) -> bool:
     )
 
 
+def tinytex_asset_urls(
+    manifest: RuntimeManifest, asset: RuntimeAsset
+) -> tuple[str, ...]:
+    github_url = f"{TINYTEX_RELEASE_BASE}/v{manifest.tinytex_version}/{asset.filename}"
+    if manifest.asset_base_url:
+        mirrored_url = f"{manifest.asset_base_url.rstrip('/')}/{asset.filename}"
+        if mirrored_url != github_url:
+            return (mirrored_url, github_url)
+    return (github_url,)
+
+
 def tinytex_asset_url(manifest: RuntimeManifest, asset: RuntimeAsset) -> str:
-    return f"{TINYTEX_RELEASE_BASE}/v{manifest.tinytex_version}/{asset.filename}"
+    return tinytex_asset_urls(manifest, asset)[0]
 
 
 COMMON_TEXLIVE_FILE_PACKAGES = {
@@ -222,18 +344,24 @@ def _platform_tool_names(command: str) -> tuple[str, ...]:
     return command, f"{command}.exe", f"{command}.bat"
 
 
-def tinytex_root() -> Path:
-    return Path(
-        os.environ.get("TEXMINI_TINYTEX_ROOT", Path.home() / ".texmini" / "TinyTeX")
-    )
+def legacy_tinytex_root() -> Path:
+    return Path.home() / ".texmini" / "TinyTeX"
 
 
-def package_map_path() -> Path:
-    return Path(
-        os.environ.get(
-            "TEXMINI_PACKAGE_MAP", Path.home() / ".texmini" / "package-map.json"
-        )
-    )
+def tinytex_root(snapshot_id: str | None = None) -> Path:
+    configured = os.environ.get("TEXMINI_TINYTEX_ROOT")
+    if configured:
+        return Path(configured)
+    sid = snapshot_id or load_runtime_manifest().snapshot_id
+    return Path.home() / ".texmini" / "runtimes" / sid / "TinyTeX"
+
+
+def package_map_path(snapshot_id: str | None = None) -> Path:
+    configured = os.environ.get("TEXMINI_PACKAGE_MAP")
+    if configured:
+        return Path(configured)
+    sid = snapshot_id or load_runtime_manifest().snapshot_id
+    return Path.home() / ".texmini" / "runtimes" / sid / "package-map.json"
 
 
 def display_path(path: Path) -> str:
@@ -437,21 +565,72 @@ def _write_runtime_metadata(
     manifest: RuntimeManifest,
     platform_key: str,
     asset: RuntimeAsset,
+    *,
+    repository: str | None = None,
 ) -> None:
     import json
 
     metadata = {
-        "schema_version": 1,
+        "schema_version": 2,
         "texmini_version": __version__,
+        "snapshot_id": manifest.snapshot_id,
         "tinytex_version": manifest.tinytex_version,
         "platform": platform_key,
         "asset": asset.filename,
         "sha256": asset.sha256,
-        "repository": manifest.repository,
+        "repository": repository or manifest.repository,
+        "tlpdb_sha256": manifest.tlpdb_sha256,
     }
     with (root / RUNTIME_METADATA).open("w", encoding="utf-8") as handle:
         json.dump(metadata, handle, indent=2)
         handle.write("\n")
+
+
+def _download_runtime_asset(
+    manifest: RuntimeManifest,
+    asset: RuntimeAsset,
+    destination: Path,
+    reporter: Reporter,
+) -> None:
+    urls = tinytex_asset_urls(manifest, asset)
+    last_error: TexMiniError | None = None
+    for index, url in enumerate(urls):
+        try:
+            download(url, destination, asset.sha256)
+            return
+        except TexMiniError as error:
+            last_error = error
+            if index + 1 < len(urls):
+                reporter.status(
+                    f"Mirror download failed for {asset.filename}; "
+                    "falling back to upstream release..."
+                )
+                continue
+            raise
+    if last_error is not None:
+        raise last_error
+
+
+def _maybe_report_legacy_runtime(root: Path, reporter: Reporter) -> None:
+    if os.environ.get("TEXMINI_TINYTEX_ROOT"):
+        return
+    legacy = legacy_tinytex_root()
+    if not legacy.exists():
+        return
+    runtimes_dir = Path.home() / ".texmini" / "runtimes"
+    try:
+        resolved_root = root.resolve()
+        if not resolved_root.is_relative_to(runtimes_dir.resolve()):
+            return
+        if legacy.resolve() == resolved_root:
+            return
+    except OSError:
+        return
+    reporter.status(
+        f"Note: Found a legacy managed runtime at {display_path(legacy)}. "
+        "texMini now stores runtimes per snapshot under "
+        f"{display_path(root.parent)}; the legacy directory was left untouched."
+    )
 
 
 def install_tinytex_runtime(
@@ -471,12 +650,12 @@ def install_tinytex_runtime(
             reporter.status("Using the existing private TinyTeX runtime.")
         return
 
+    _maybe_report_legacy_runtime(root, reporter)
     manifest = load_runtime_manifest()
     try:
         asset = manifest.assets[platform_key]
     except KeyError as error:
         raise _unsupported_platform() from error
-    url = tinytex_asset_url(manifest, asset)
     root.parent.mkdir(parents=True, exist_ok=True)
     reporter.status(f"Preparing TinyTeX {manifest.tinytex_version} for {platform_key}.")
     reporter.status("Expect about 300–350 MB of disk use for the managed runtime.")
@@ -488,7 +667,7 @@ def install_tinytex_runtime(
         archive_path = staging_parent / asset.filename
         payload = staging_parent / "payload"
         payload.mkdir()
-        download(url, archive_path, asset.sha256)
+        _download_runtime_asset(manifest, asset, archive_path, reporter)
         reporter.status(f"Verified {asset.filename}.")
         reporter.status("Installing the private TinyTeX runtime...")
         if asset.format == "tar.xz":
@@ -787,12 +966,79 @@ def _tlmgr_command(root: Path) -> list[str]:
     return [managed_tool(root, "tlmgr")]
 
 
+def verify_repository_tlpdb(
+    repository: str,
+    expected_sha256: str | None,
+    tlpdb_path: str = DEFAULT_TLPDB_PATH,
+    reporter: Reporter | None = None,
+) -> bool:
+    import tempfile
+
+    if expected_sha256 is None:
+        return False
+    if SHA256_PATTERN.fullmatch(expected_sha256) is None:
+        raise TexMiniError(
+            "Error: Expected repository tlpdb_sha256 must be 64 lowercase hexadecimal digits."
+        )
+    if tlpdb_path not in ALLOWED_TLPDB_PATHS:
+        raise TexMiniError(f"Error: Unsupported repository tlpdb path: {tlpdb_path}")
+
+    normalized_repo = repository.rstrip("/")
+    cache_key = (normalized_repo, tlpdb_path, expected_sha256)
+    if cache_key in _verified_tlpdbs:
+        return True
+
+    url = f"{normalized_repo}/{tlpdb_path}"
+    with span("tlpdb_verify", tlpdb_path=tlpdb_path):
+        with tempfile.TemporaryDirectory(prefix="texmini-tlpdb-") as temporary_directory:
+            destination = Path(temporary_directory) / Path(tlpdb_path).name
+            try:
+                download(url, destination, expected_sha256=expected_sha256)
+            except TexMiniError as error:
+                if "SHA-256 integrity check failed" in str(error):
+                    raise TexMiniError(
+                        f"Error: Repository package database integrity check failed for {url} "
+                        f"(expected SHA-256 {expected_sha256})."
+                    ) from error
+                raise
+    _verified_tlpdbs.add(cache_key)
+    if reporter is not None and reporter.verbose:
+        reporter.status(f"Verified pinned TeX Live database ({tlpdb_path}).")
+    return True
+
+
+def _resolve_tlmgr_repository_context(
+    repository: str | None = None,
+    tlpdb_sha256: str | None = None,
+    tlpdb_path: str | None = None,
+    reporter: Reporter | None = None,
+) -> tuple[str, list[str], dict[str, str]]:
+    manifest = load_runtime_manifest()
+    repo = effective_repository(manifest, repository)
+    expected_sha256 = (
+        manifest.tlpdb_sha256 if tlpdb_sha256 is None else tlpdb_sha256
+    )
+    db_path = manifest.tlpdb_path if tlpdb_path is None else tlpdb_path
+    extra_args: list[str] = []
+    extra_env: dict[str, str] = {}
+    if expected_sha256 is not None:
+        verify_repository_tlpdb(repo, expected_sha256, db_path, reporter=reporter)
+        extra_args.append("--verify-repo=none")
+        extra_env["TEXMINI_EXPECTED_TLPDB_SHA256"] = expected_sha256
+        extra_env["TEXMINI_EXPECTED_TLPDB_PATH"] = db_path
+    return repo, extra_args, extra_env
+
+
 def resolve_tinytex_packages(
     root: Path,
     missing_files: list[str],
     cache_path: Path | None = None,
     env: dict[str, str] | None = None,
     reporter: Reporter | None = None,
+    *,
+    repository: str | None = None,
+    tlpdb_sha256: str | None = None,
+    tlpdb_path: str | None = None,
 ) -> dict[str, str]:
     env = tinytex_env(root, "tlmgr") if env is None else _tlmgr_env(env)
     cache_path = package_map_path() if cache_path is None else cache_path
@@ -816,30 +1062,36 @@ def resolve_tinytex_packages(
             continue
         uncached.append(missing_file)
 
-    for chunk in _tlmgr_search_chunks(uncached):
-        result = run_command(
-            [
-                *_tlmgr_command(root),
-                "--repository",
-                load_runtime_manifest().repository,
-                "search",
-                "--global",
-                "--file",
-                _tlmgr_search_pattern(chunk),
-            ],
-            reporter=reporter,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            check=False,
+    if uncached:
+        repo, repo_args, repo_env = _resolve_tlmgr_repository_context(
+            repository, tlpdb_sha256, tlpdb_path, reporter=reporter
         )
-        _report_tlmgr_failure(result, reporter)
-        searched = _packages_for_searched_files(chunk, result.stdout)
-        for missing_file, package in searched.items():
-            package_map[missing_file] = package
-            resolved[missing_file] = package
-            updated = True
+        tlmgr_env = {**env, **repo_env}
+        for chunk in _tlmgr_search_chunks(uncached):
+            result = run_command(
+                [
+                    *_tlmgr_command(root),
+                    "--repository",
+                    repo,
+                    *repo_args,
+                    "search",
+                    "--global",
+                    "--file",
+                    _tlmgr_search_pattern(chunk),
+                ],
+                reporter=reporter,
+                env=tlmgr_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                check=False,
+            )
+            _report_tlmgr_failure(result, reporter)
+            searched = _packages_for_searched_files(chunk, result.stdout)
+            for missing_file, package in searched.items():
+                package_map[missing_file] = package
+                resolved[missing_file] = package
+                updated = True
 
     if updated:
         save_package_map(cache_path, package_map)
@@ -851,18 +1103,31 @@ def install_tinytex_packages(
     packages: list[str],
     env: dict[str, str] | None = None,
     reporter: Reporter | None = None,
+    *,
+    repository: str | None = None,
+    tlpdb_sha256: str | None = None,
+    tlpdb_path: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = tinytex_env(root, "tlmgr") if env is None else _tlmgr_env(env)
+    repo, repo_args, repo_env = _resolve_tlmgr_repository_context(
+        repository, tlpdb_sha256, tlpdb_path, reporter=reporter
+    )
+    tlmgr_env = {**env, **repo_env}
+    # A frozen repository can be newer than its TinyTeX baseline. Keep the
+    # baseline manager and install the entire batch without a self-update.
+    if repo_env:
+        repo_args.extend(["--machine-readable", "--force"])
     command = [
         managed_tool(root, "tlmgr"),
         "--repository",
-        load_runtime_manifest().repository,
+        repo,
+        *repo_args,
         "install",
         *packages,
     ]
     options = dict(
         reporter=reporter,
-        env=env,
+        env=tlmgr_env,
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -873,14 +1138,127 @@ def install_tinytex_packages(
     if "tlmgr itself needs to be updated" in (result.stdout or "").lower():
         if reporter is not None:
             reporter.status("Updating the managed TeX Live package manager...")
-        result = run_command([
-            managed_tool(root, "tlmgr"), "--repository",
-            load_runtime_manifest().repository, "update", "--self",
-        ], **options)
+        result = run_command(
+            [
+                managed_tool(root, "tlmgr"),
+                "--repository",
+                repo,
+                *repo_args,
+                "update",
+                "--self",
+            ],
+            **options,
+        )
         if result.returncode == 0:
             result = run_command(command, **options)
     _report_tlmgr_failure(result, reporter)
     return result
+
+
+def _portable_package_name(name: str, arch: str | None = None) -> str:
+    if arch and name.endswith(f".{arch}"):
+        return name[: -(len(arch) + 1)]
+    base, dot, suffix = name.rpartition(".")
+    if dot and base and suffix in _TEXLIVE_ARCH_SUFFIXES:
+        return base
+    return name
+
+
+def parse_local_tlpdb(root: Path) -> tuple[dict[str, int], dict[str, str]]:
+    """Parse local tlpkg/texlive.tlpdb into (package_revisions, relpath_to_package)."""
+    tlpdb_path = root / "tlpkg" / "texlive.tlpdb"
+    if not tlpdb_path.is_file():
+        return {}, {}
+
+    revisions: dict[str, int] = {}
+    file_to_package: dict[str, str] = {}
+    current_name: str | None = None
+    current_arch: str | None = None
+    current_section: str | None = None
+
+    with tlpdb_path.open("r", encoding="utf-8", errors="replace") as handle:
+        for raw_line in handle:
+            line = raw_line.rstrip("\r\n")
+            if not line:
+                current_name = None
+                current_arch = None
+                current_section = None
+                continue
+            if line.startswith(" "):
+                if current_name and current_section in {"runfiles", "binfiles"}:
+                    rel_path = line.strip().replace("\\", "/")
+                    if rel_path and not current_name.startswith("00texlive"):
+                        portable = _portable_package_name(current_name, current_arch)
+                        file_to_package[rel_path] = portable
+                continue
+            current_section = None
+            if line.startswith("name "):
+                current_name = line[5:].strip()
+                current_arch = None
+            elif line.startswith("revision ") and current_name:
+                if current_name.startswith("00texlive"):
+                    continue
+                try:
+                    revision = int(line[9:].strip())
+                except ValueError:
+                    continue
+                portable = _portable_package_name(current_name)
+                if portable == current_name:
+                    revisions[current_name] = revision
+                elif portable not in revisions:
+                    revisions[portable] = revision
+            elif line.startswith("runfiles"):
+                current_section = "runfiles"
+            elif line.startswith("binfiles"):
+                current_section = "binfiles"
+                arch_match = re.search(r"\barch=([^\s]+)", line)
+                current_arch = arch_match.group(1) if arch_match else None
+
+    return revisions, file_to_package
+
+
+def installed_tinytex_packages(
+    root: Path,
+    env: dict[str, str] | None = None,
+    reporter: Reporter | None = None,
+) -> dict[str, int]:
+    revisions, _ = parse_local_tlpdb(root)
+    if revisions or (root / "tlpkg" / "texlive.tlpdb").is_file():
+        return revisions
+    tlmgr_env = tinytex_env(root, "tlmgr") if env is None else _tlmgr_env(env)
+    result = run_command(
+        [
+            *_tlmgr_command(root),
+            "info",
+            "--only-installed",
+            "--data",
+            "name,revision",
+        ],
+        reporter=reporter,
+        env=tlmgr_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return {}
+    installed: dict[str, int] = {}
+    for line in (result.stdout or "").splitlines():
+        name, sep, rev_text = line.partition(",")
+        if not sep:
+            continue
+        name = name.strip()
+        if not name or name.startswith("00texlive"):
+            continue
+        try:
+            rev = int(rev_text.strip())
+        except ValueError:
+            continue
+        portable = _portable_package_name(name)
+        if portable == name or portable not in installed:
+            installed[portable] = rev
+    return installed
 
 
 def _report_tlmgr_failure(
@@ -904,7 +1282,14 @@ def _tlmgr_env(env: dict[str, str]) -> dict[str, str]:
 
 
 def ensure_tinytex_engine(
-    root: Path, engine: str, env: dict[str, str], reporter: Reporter
+    root: Path,
+    engine: str,
+    env: dict[str, str],
+    reporter: Reporter,
+    *,
+    repository: str | None = None,
+    tlpdb_sha256: str | None = None,
+    tlpdb_path: str | None = None,
 ) -> None:
     if managed_executable(root, engine):
         return
@@ -921,7 +1306,16 @@ def ensure_tinytex_engine(
     if not plan.packages:
         raise TexMiniError(f"Error: Recovery was not authorized for {engine}.")
     reporter.status(f"Installing the {engine} engine...")
-    result = install_tinytex_packages(root, list(plan.packages), env, reporter)
+    extra_kwargs: dict[str, object] = {}
+    if repository is not None:
+        extra_kwargs["repository"] = repository
+    if tlpdb_sha256 is not None:
+        extra_kwargs["tlpdb_sha256"] = tlpdb_sha256
+    if tlpdb_path is not None:
+        extra_kwargs["tlpdb_path"] = tlpdb_path
+    result = install_tinytex_packages(
+        root, list(plan.packages), env, reporter, **extra_kwargs
+    )
     if result.returncode != 0:
         raise TexMiniError(f"Error: TinyTeX could not install the {engine} engine.")
     if managed_executable(root, engine) is None:
