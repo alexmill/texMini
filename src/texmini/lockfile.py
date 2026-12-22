@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import tempfile
+import secrets
 from pathlib import Path
 from typing import Iterable
 
@@ -112,6 +112,25 @@ def parse_lockfile(data: object, source_label: str = LOCKFILE_NAME) -> ProjectLo
             raise invalid(f"duplicate package entry: {name!r}")
         by_name[name] = LockedPackage(name=name, revision=revision)
 
+    container_image = data.get("container_image")
+    container_platform = data.get("container_platform")
+    if container_image is not None:
+        from .container import parse_image_ref, parse_platform
+
+        if not isinstance(container_image, str):
+            raise invalid("container_image must be a string")
+        try:
+            ref = parse_image_ref(container_image)
+            if container_platform is not None:
+                parse_platform(container_platform)
+        except TexMiniError as error:
+            raise invalid(str(error).removeprefix("Error: ").rstrip(".")) from error
+        if not ref.pinned:
+            raise invalid("container_image must be pinned by @sha256 digest")
+        container_image = ref.canonical
+    elif container_platform is not None:
+        raise invalid("container_platform requires container_image")
+
     ordered_packages = tuple(by_name[name] for name in sorted(by_name))
     return ProjectLock(
         schema_version=LOCKFILE_SCHEMA_VERSION,
@@ -123,6 +142,8 @@ def parse_lockfile(data: object, source_label: str = LOCKFILE_NAME) -> ProjectLo
         engine=engine,
         shell_escape=shell_escape,
         packages=ordered_packages,
+        container_image=container_image,
+        container_platform=container_platform,
     )
 
 
@@ -152,11 +173,64 @@ def serialize_lockfile(lock: ProjectLock) -> str:
         "tlpdb_path": lock.tlpdb_path,
         "engine": lock.engine,
         "shell_escape": lock.shell_escape,
-        "packages": [
-            {"name": pkg.name, "revision": pkg.revision} for pkg in sorted_packages
-        ],
     }
+    # Optional fields are written only when set, so locks without a container
+    # pin serialize exactly as before.
+    if lock.container_image is not None:
+        payload["container_image"] = lock.container_image
+        payload["container_platform"] = lock.container_platform or "linux/amd64"
+    payload["packages"] = [
+        {"name": pkg.name, "revision": pkg.revision} for pkg in sorted_packages
+    ]
     return json.dumps(payload, indent=2) + "\n"
+
+
+def container_lock_fields(path: Path) -> tuple[str | None, str | None]:
+    """Container pin to record when ``--lock`` writes ``path``.
+
+    Inside a texMini container launched by ``--container`` the host forwards the
+    pinned image; it is honoured only there (``TEXMINI_IN_CONTAINER=1``). Otherwise
+    an existing lock's pin is carried forward, so a native re-lock never drops it.
+    """
+    from .container import (
+        DEFAULT_CONTAINER_PLATFORM,
+        IMAGE_ENV,
+        PLATFORM_ENV,
+        in_texmini_image,
+        parse_image_ref,
+        parse_platform,
+    )
+
+    image = os.environ.get(IMAGE_ENV, "").strip()
+    if in_texmini_image() and image:
+        ref = parse_image_ref(image)
+        if not ref.pinned:
+            raise TexMiniError(
+                f"Error: texmini.lock records only digest-pinned container images, not {image!r}."
+            )
+        platform = os.environ.get(PLATFORM_ENV, "").strip() or DEFAULT_CONTAINER_PLATFORM
+        return ref.canonical, parse_platform(platform)
+    if not path.is_file():
+        return None, None
+    try:
+        existing = load_lockfile(path)
+    except TexMiniError:
+        return None, None
+    return existing.container_image, existing.container_platform
+
+
+def check_container_lock(lock: ProjectLock) -> None:
+    """Inside a ``--container`` run, the forwarded image must be the locked one."""
+    from .container import IMAGE_ENV, in_container, parse_image_ref
+
+    image = os.environ.get(IMAGE_ENV, "").strip()
+    if not (in_container() and image and lock.container_image):
+        return
+    if parse_image_ref(image).canonical != lock.container_image:
+        raise TexMiniError(
+            f"Error: This container runs {image}, but texmini.lock pins "
+            f"{lock.container_image}."
+        )
 
 
 def write_lockfile(path: Path, lock: ProjectLock) -> Path:
@@ -164,14 +238,18 @@ def write_lockfile(path: Path, lock: ProjectLock) -> Path:
     serialized = serialize_lockfile(lock)
     temporary_name: str | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            prefix=".texmini-lock-",
-            dir=path.parent,
-            delete=False,
-        ) as handle:
-            temporary_name = handle.name
+        # Create with 0o666 so the umask applies as for any ordinary file write
+        # (NamedTemporaryFile would leave the lock 0600, unreadable to other uids).
+        while temporary_name is None:
+            candidate = path.parent / f".texmini-lock-{secrets.token_hex(6)}"
+            try:
+                descriptor = os.open(
+                    candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666
+                )
+            except FileExistsError:
+                continue
+            temporary_name = os.fspath(candidate)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(serialized)
         os.replace(temporary_name, path)
     except BaseException:
@@ -181,13 +259,57 @@ def write_lockfile(path: Path, lock: ProjectLock) -> Path:
     return path
 
 
+_FDB_INPUT = re.compile(r'"([^"\n]+)"\s+\S+\s+\S+\s+\S+\s+"[^"\n]*"')
+
+
+def _fdb_recorded_inputs(layout: BuildLayout) -> list[str]:
+    """Return rule inputs recorded by latexmk, including bibtex/makeindex inputs.
+
+    The TeX recorder (.fls) does not see files read by bibliography or index
+    tools; latexmk's own database records them as rule inputs.
+    """
+    database = layout.aux_dir / f"{layout.jobname}.fdb_latexmk"
+    if not database.is_file():
+        return []
+    inputs: list[str] = []
+    generated = False
+    for line in database.read_text(encoding="utf-8", errors="replace").splitlines():
+        stripped = line.strip()
+        if stripped.startswith('["'):
+            generated = False
+            continue
+        if stripped.startswith("("):
+            generated = stripped == "(generated)"
+            continue
+        if generated:
+            continue
+        match = _FDB_INPUT.fullmatch(stripped)
+        if match:
+            inputs.append(match.group(1))
+    return inputs
+
+
+def _managed_relative_path(path: Path, base_dir: Path, managed_root: Path) -> str | None:
+    if not path.is_absolute():
+        path = base_dir / path
+    try:
+        return path.resolve().relative_to(managed_root).as_posix()
+    except (OSError, ValueError):
+        return None
+
+
 def _fls_managed_relative_paths(root: Path, layout: BuildLayout) -> set[str]:
+    managed_root = root.resolve()
+    relative_paths: set[str] = set()
+    source_dir = layout.source.parent.resolve()
+    for raw in _fdb_recorded_inputs(layout):
+        relative = _managed_relative_path(Path(raw), source_dir, managed_root)
+        if relative is not None:
+            relative_paths.add(relative)
     fls_path = layout.aux_dir / f"{layout.jobname}.fls"
     if not fls_path.is_file():
-        return set()
-    managed_root = root.resolve()
-    base_dir = layout.source.parent.resolve()
-    relative_paths: set[str] = set()
+        return relative_paths
+    base_dir = source_dir
     for line in fls_path.read_text(encoding="utf-8", errors="replace").splitlines():
         if line.startswith("PWD "):
             candidate_pwd = Path(line[4:].strip())
@@ -209,6 +331,33 @@ def _fls_managed_relative_paths(root: Path, layout: BuildLayout) -> set[str]:
             continue
         relative_paths.add(rel)
     return relative_paths
+
+
+def _architecture_only_packages(root: Path) -> set[str]:
+    """Portable names of packages that exist only as platform binaries.
+
+    TeX Live ships a few packages solely as ``<name>.<arch>`` (for example
+    ``tlperl.windows`` and ``tlgs.windows``). Their portable name has no
+    platform-independent package, so recording it would make texmini.lock
+    unsatisfiable on every other platform. They are platform runtime
+    components (part of that platform's TinyTeX baseline), not document
+    dependencies, and are never locked.
+    """
+    tlpdb_path = root / "tlpkg" / "texlive.tlpdb"
+    if not tlpdb_path.is_file():
+        return set()
+    names = set(
+        re.findall(
+            r"^name (\S+)$",
+            tlpdb_path.read_text(encoding="utf-8", errors="replace"),
+            re.MULTILINE,
+        )
+    )
+    return {
+        portable
+        for name in names
+        if (portable := _portable_package_name(name)) != name and portable not in names
+    }
 
 
 def collect_project_packages(
@@ -243,10 +392,12 @@ def collect_project_packages(
         if pkg:
             package_names.add(_portable_package_name(pkg))
 
+    platform_only = _architecture_only_packages(root)
     filtered = sorted(
         name
         for name in package_names
         if name
+        and name not in platform_only
         and not name.startswith(("00texlive", "scheme-", "collection-"))
         and PACKAGE_NAME_PATTERN.fullmatch(name) is not None
     )

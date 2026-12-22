@@ -15,12 +15,31 @@ from urllib.parse import urlsplit, urlunsplit
 from texmini import __version__
 
 from ._trace import span
-from .model import TexMiniError
+from .model import IntegrityError, OfflineError, TexMiniError
 
 CHUNK_SIZE = 1024 * 1024
 DOWNLOAD_ATTEMPTS = 3
 DOWNLOAD_TIMEOUT = 60
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+OFFLINE_ENVIRONMENT_VARIABLE = "TEXMINI_OFFLINE"
+
+
+def offline_enabled() -> bool:
+    """True when texMini must not use the network (--offline, --bundle).
+
+    This module is texMini's only network chokepoint. The flag lives in the
+    environment so the tlmgr download helper (``python -m texmini._download``)
+    inherits it in subprocesses.
+    """
+    return os.environ.get(OFFLINE_ENVIRONMENT_VARIABLE, "").strip() == "1"
+
+
+def _refuse_offline(url: str) -> None:
+    if offline_enabled():
+        raise OfflineError(
+            f"Error: texMini is running offline (--offline or --bundle) and refused "
+            f"to download {_safe_url(url)}."
+        )
 
 
 def _allow_local_http(parsed) -> bool:
@@ -58,7 +77,9 @@ def _download_once(
     destination: Path,
     expected_sha256: str | None,
     display_name: str,
+    expected_sha512: str | None = None,
 ) -> None:
+    _refuse_offline(url)
     parsed = urlsplit(url)
     category = "runtime_archive" if display_name.startswith("TinyTeX") else "texlive"
     with span(
@@ -72,6 +93,7 @@ def _download_once(
             url, headers={"User-Agent": f"texmini/{__version__}"}
         )
         checksum = hashlib.sha256()
+        checksum512 = hashlib.sha512() if expected_sha512 is not None else None
         downloaded = 0
         with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response:
             _validate_download_url(response.geturl())
@@ -79,20 +101,34 @@ def _download_once(
                 while chunk := response.read(CHUNK_SIZE):
                     output.write(chunk)
                     checksum.update(chunk)
+                    if checksum512 is not None:
+                        checksum512.update(chunk)
                     downloaded += len(chunk)
         trace["response_body_bytes"] = downloaded
         if expected_sha256 is not None and checksum.hexdigest() != expected_sha256:
             trace["checksum_verified"] = False
-            raise TexMiniError(
+            raise IntegrityError(
                 f"Error: SHA-256 integrity check failed for {display_name}."
             )
-        trace["checksum_verified"] = expected_sha256 is not None
+        if checksum512 is not None and checksum512.hexdigest() != expected_sha512:
+            trace["checksum_verified"] = False
+            raise IntegrityError(
+                f"Error: SHA-512 integrity check failed for {display_name}."
+            )
+        trace["checksum_verified"] = (
+            expected_sha256 is not None or expected_sha512 is not None
+        )
 
 
 def download(
-    url: str, destination: Path | str, expected_sha256: str | None = None
+    url: str,
+    destination: Path | str,
+    expected_sha256: str | None = None,
+    *,
+    expected_sha512: str | None = None,
 ) -> None:
     _validate_download_url(url)
+    _refuse_offline(url)
 
     output_path = None if os.fspath(destination) == "-" else Path(destination)
     display_name = (
@@ -113,7 +149,9 @@ def download(
             ) as temporary:
                 temporary_name = temporary.name
             temporary_path = Path(temporary_name)
-            _download_once(url, temporary_path, expected_sha256, display_name)
+            _download_once(
+                url, temporary_path, expected_sha256, display_name, expected_sha512
+            )
             if output_path is None:
                 with temporary_path.open("rb") as source:
                     shutil.copyfileobj(source, sys.stdout.buffer, CHUNK_SIZE)

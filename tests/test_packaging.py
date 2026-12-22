@@ -110,6 +110,7 @@ class PackagingTest(unittest.TestCase):
         self.assertFalse(any("/benchmarks/results/" in name for name in names))
         self.assertFalse(any("/tests/local/" in name for name in names))
         self.assertFalse(any("/output/" in name for name in names))
+        self.assertFalse(any("/examples/" in name for name in names))
         self.assertTrue(
             any(name.endswith("/benchmarks/benchmark.py") for name in names)
         )
@@ -158,6 +159,27 @@ class PackagingTest(unittest.TestCase):
         self.assertNotIn("tlmgr install", dockerfile)
         self.assertNotIn("makeindex imakeidx glossaries", dockerfile)
         self.assertNotIn("enumitem microtype", dockerfile)
+
+    def test_dockerfile_supports_locked_container_builds(self) -> None:
+        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+        # Baseline captured at image build and kept read-only for locked views.
+        self.assertIn("test -f /opt/TinyTeX/.texmini-baseline/baseline.json", dockerfile)
+        self.assertIn("chmod -R a-w /opt/TinyTeX/.texmini-baseline", dockerfile)
+        self.assertLess(
+            dockerfile.index("chmod -R a+rwX /opt/TinyTeX"),
+            dockerfile.index("chmod -R a-w /opt/TinyTeX/.texmini-baseline"),
+        )
+        # Writable state for any --user, and the recursion guard.
+        self.assertIn("install -d -m 1777 /var/lib/texmini", dockerfile)
+        self.assertIn("TEXMINI_STATE_DIR=/var/lib/texmini", dockerfile)
+        self.assertIn("TEXMINI_IN_CONTAINER=1", dockerfile)
+        self.assertIn("HOME=/tmp", dockerfile)
+        self.assertIn("WORKDIR /work", dockerfile)
+        from texmini.container import CONTAINER_STATE_DIR, CONTAINER_WORKDIR
+
+        self.assertEqual(str(CONTAINER_STATE_DIR), "/var/lib/texmini")
+        self.assertEqual(str(CONTAINER_WORKDIR), "/work")
         self.assertNotIn("curl", dockerfile)
         self.assertNotIn("wget", dockerfile)
         self.assertIn("fontconfig", dockerfile)
@@ -170,6 +192,18 @@ class PackagingTest(unittest.TestCase):
         self.assertIn("COPY --chmod=755 docker-entrypoint.sh", dockerfile)
         self.assertIn('ENTRYPOINT ["texmini-entrypoint"]', dockerfile)
         self.assertNotIn("nix", dockerfile.lower())
+
+    def test_dockerfile_bakes_the_root_owned_image_marker(self) -> None:
+        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        from texmini.container import IMAGE_MARKER
+
+        marker = IMAGE_MARKER.as_posix()  # a Linux path, also when tested on Windows
+        self.assertEqual(marker, "/etc/texmini/container-image")
+        self.assertIn(f"> {marker}", dockerfile)
+        self.assertIn(f"chmod 444 {marker}", dockerfile)
+        # Written in a RUN step before any USER switch, so it is root-owned.
+        self.assertNotIn("\nUSER ", dockerfile)
+        self.assertLess(dockerfile.index(f"> {marker}"), dockerfile.index("ENTRYPOINT"))
 
     def test_docker_build_has_no_supplement_or_provisioning_fork(self) -> None:
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
@@ -198,6 +232,21 @@ class PackagingTest(unittest.TestCase):
         self.assertIn("ghcr.io/alexmill/texmini", workflow)
         self.assertIn("platforms: linux/amd64,linux/arm64", workflow)
         self.assertIn("push-to-registry: true", workflow)
+
+    def test_release_attaches_the_digest_pinned_image_reference(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        ghcr_job = workflow.split("  publish-ghcr:\n", 1)[1].split("\n  github-release:\n", 1)[0]
+        release_job = workflow.split("  github-release:\n", 1)[1]
+
+        self.assertIn("image: ${{ steps.pinned.outputs.image }}", ghcr_job)
+        self.assertIn("IMAGE_DIGEST: ${{ steps.image.outputs.digest }}", ghcr_job)
+        self.assertIn('image="ghcr.io/alexmill/texmini@$IMAGE_DIGEST"', ghcr_job)
+        # The release waits for GHCR and refuses to publish without the pin.
+        self.assertIn("needs: [package, publish-pypi, publish-ghcr]", release_job)
+        self.assertIn("TEXMINI_IMAGE: ${{ needs.publish-ghcr.outputs.image }}", release_job)
+        self.assertEqual(release_job.count("release-assets/texmini-image.txt"), 3)
 
     def test_release_validates_the_exact_tag_on_native_desktop_platforms(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(

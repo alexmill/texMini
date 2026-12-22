@@ -1,0 +1,3 @@
+# The reproducible-paper example is verified byte for byte (ledger, receipt,
+# PDF): never convert its line endings on checkout.
+examples/reproducible-paper/** -text

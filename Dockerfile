@@ -26,10 +26,29 @@ ENV PATH="/opt/texmini/bin:${PATH}" \
   TEXMINI_PACKAGE_MAP=/opt/TinyTeX/.texmini-package-map.json \
   TEXMINI_TINYTEX_ROOT=/opt/TinyTeX
 
+# The runtime stays writable for adaptive (unlocked) builds as any --user, but the
+# pristine baseline record captured at install time is read-only: locked builds
+# compose their isolated TeX views from it.
 RUN texmini install-tinytex \
-  && chmod -R a+rwX /opt/TinyTeX
+  && test -f /opt/TinyTeX/.texmini-baseline/baseline.json \
+  && chmod -R a+rwX /opt/TinyTeX \
+  && chmod -R a-w /opt/TinyTeX/.texmini-baseline \
+  && install -d -m 1777 /var/lib/texmini \
+  && install -d -m 755 /etc/texmini \
+  && printf 'texmini container image\n' > /etc/texmini/container-image \
+  && chmod 444 /etc/texmini/container-image
 
-ENV HOME=/tmp
+# /etc/texmini/container-image (root-owned, read-only) marks texMini's own image:
+# with Linux and TEXMINI_IN_CONTAINER=1 it is required before a build records
+# the container image in texmini.lock or a receipt. It guards against accidental
+# claims; `texmini verify` rebuilding in the recorded image is the proof.
+
+# Locked-build state (package store, views) lives in /var/lib/texmini: ephemeral
+# with --rm, or a volume/host directory mounted there (TEXMINI_CONTAINER_STATE).
+# TEXMINI_IN_CONTAINER stops `texmini --container` from recursing.
+ENV HOME=/tmp \
+  TEXMINI_STATE_DIR=/var/lib/texmini \
+  TEXMINI_IN_CONTAINER=1
 
 WORKDIR /work
 ENTRYPOINT ["texmini-entrypoint"]

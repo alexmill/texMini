@@ -1,0 +1,32 @@
+# Ledger of tracked results, written by analysis/run.py. Do not edit.
+# Check it with: uv run --frozen python analysis/check_ledger.py
+schema_version = 1
+
+[generator]
+script = "analysis/run.py"
+sha256 = "621d6b179ec28e38274da842e2f526fbfd3c098d321027bf772b22ed83babe07"
+uv_lock_sha256 = "8a6da7cf4959bd29c0c3d9d85570271a3a78db67d1bcc92a0d794ee3f402f26c"
+
+[scalars]
+intercept = "2.985"
+n = "40"
+r_squared = "0.840"
+se_intercept = "0.816"
+se_slope = "0.031"
+slope = "0.434"
+
+[[inputs]]
+path = "data/trials.csv"
+sha256 = "5134b13499848fb6dc7cff726dcec6c2b7e1a68420fb79d4eb4695db423f677e"
+
+[[outputs]]
+path = "generated/results.tex"
+sha256 = "862d4efdef03d7a914343a3edba1e611b098cf8938607d4c9ebf0bb8be7dea81"
+
+[[outputs]]
+path = "generated/table-regression.tex"
+sha256 = "4245a36031c4f7a1792d5e7ca9bc8b1ca8410004ffdb2de9ae5d824912d589c3"
+
+[[outputs]]
+path = "generated/fig-dose-response.pdf"
+sha256 = "63e282d1eb8118d0bbdc3a0b057f4e4b7d968e461d2511e00cd6f919d4c684f2"

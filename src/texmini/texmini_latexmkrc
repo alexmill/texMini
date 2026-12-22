@@ -18,3 +18,13 @@ sub texmini_makenomenclature {
 }
 
 push @generated_exts, 'acr', 'acn', 'alg', 'glg', 'glo', 'gls', 'nlg', 'nlo', 'nls';
+
+# Reproducible LuaLaTeX builds (texMini sets TEXMINI_LUATEX_TRAILER_ID): LuaTeX
+# derives the PDF trailer /ID from the absolute output path, so pin it with the
+# LuaTeX primitive \pdfvariable trailerid. Only the TeX code is prepended; the
+# document is still read with \input, so \jobname and the output name are kept.
+if ((($ENV{'TEXMINI_LUATEX_TRAILER_ID'} // '') =~ /\A[0-9A-F]{32}\z/)) {
+    my $texmini_id = $ENV{'TEXMINI_LUATEX_TRAILER_ID'};
+    $pre_tex_code = "\\pdfvariable trailerid {[<$texmini_id> <$texmini_id>]}";
+    $lualatex = 'lualatex %O %P';
+}

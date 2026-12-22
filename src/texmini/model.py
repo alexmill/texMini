@@ -16,11 +16,23 @@ class TexMiniError(Exception):
     pass
 
 
+class IntegrityError(TexMiniError):
+    """A downloaded or bundled artifact does not match its pinned digest.
+
+    The message names the exact artifact (file or bundle member)."""
+
+
+class OfflineError(TexMiniError):
+    """A download was attempted while texMini runs offline (--offline/--bundle)."""
+
+
 class FailureKind(str, Enum):
     CEILING = "ceiling"
+    CONTAINER_UNAVAILABLE = "container_unavailable"
     DISABLED = "disabled"
     HERMETIC_VIOLATION = "hermetic_violation"
     INSTALL_FAILED = "install_failed"
+    INTEGRITY = "integrity"
     LOCK_DRIFT = "lock_drift"
     ORDINARY = "ordinary"
     UNIDENTIFIED = "unidentified"
@@ -48,6 +60,13 @@ class CliConfig:
     lock: bool = False
     locked: bool = False
     reproducible: bool = False
+    offline: bool = False
+    bundle: str | None = None
+    container: bool = False
+    container_image: str | None = None
+    container_platform: str | None = None
+    # --receipt: "" selects the default path beside the document.
+    receipt: str | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +135,9 @@ class ProjectLock:
     engine: str
     shell_escape: bool
     packages: tuple[LockedPackage, ...]
+    # Optional digest-pinned Linux image for --container builds (omitted when unset).
+    container_image: str | None = None
+    container_platform: str | None = None
 
 
 @dataclass(frozen=True)
@@ -130,6 +152,12 @@ class BuildRequest:
     reproducible: bool = False
     shell_escape: bool = False
     explicit_engine: str | None = None
+    offline: bool = False
+    bundle: Path | None = None
+    # Write a build receipt here after a successful locked reproducible build.
+    receipt: Path | None = None
+    # Overrides SOURCE_DATE_EPOCH resolution (texmini verify replays a receipt's).
+    source_date_epoch: str | None = None
 
 
 @dataclass
@@ -145,6 +173,9 @@ class BuildOutcome:
     layout: BuildLayout | None = None
     host_leaks: tuple[str, ...] = ()
     lockfile_written: Path | None = None
+    runtime_view: str | None = None
+    receipt: object | None = None  # texmini.receipt.Receipt
+    receipt_written: Path | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.failure_kind, str):

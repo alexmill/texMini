@@ -5,7 +5,8 @@ import secrets
 import shutil
 import subprocess
 import threading
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
 
@@ -13,16 +14,26 @@ from ._trace import span
 from .fonts import detect_system_font_leaks, scalable_font_candidates
 from .lockfile import (
     build_project_lock,
+    check_container_lock,
+    container_lock_fields,
     load_lockfile,
     lockfile_path,
     validate_runtime_for_lock,
     write_lockfile,
 )
+from .latexmk_policy import (
+    engine_override_arguments,
+    engine_selector_arguments,
+    is_shell_escape_argument,
+)
+from .receipt import write_receipt
 from .recovery import (
     DependencyEvidence, RecoveryPlan, authorize_recovery, MANAGED_FILE_EXTENSIONS,
 )
 from .model import (
     ENGINE_ARGS,
+    IntegrityError,
+    OfflineError,
     MAX_INSTALL_ROUNDS,
     BuildLayout,
     BuildOutcome,
@@ -50,22 +61,36 @@ from .reporting import (
     run_command,
     show_resolution_mappings,
 )
+from .view import (
+    LockDriftError,
+    RuntimeView,
+    shell_escape_variables,
+    ensure_state_dir_writable,
+    ensure_view,
+    load_baseline,
+    reconstruct_baseline,
+    resolve_locked_packages,
+    runtime_state_dir,
+    view_env,
+)
 from .runtime import (
     DIRECT_TOOL_PACKAGES,
     TINYTEX_ENGINE_PACKAGES,
     babel_resource_files,
     ensure_tinytex_engine,
     executable_on_path_with_env,
+    effective_repository,
     install_tinytex_packages,
     install_tinytex_runtime,
-    installed_tinytex_packages,
     is_project_source_reference,
     load_runtime_manifest,
     managed_executable,
     missing_tinytex_source_files,
+    read_runtime_metadata,
     resolve_tinytex_packages,
     runtime_supports_layout_hook,
     tinytex_env,
+    tinytex_platform_key,
     tinytex_root,
 )
 
@@ -105,13 +130,19 @@ FIXED_AUXILIARY_FILES = ["missfont.log"]
 GENERATED_DIRECTORIES = ["_minted", "_minted-{jobname}"]
 LAYOUT_HOOK_TIMEOUT_SECONDS = 60.0
 DEFAULT_SOURCE_DATE_EPOCH = "0"
+EPOCH_PATTERN = re.compile(r"[0-9]{1,12}")
+# Under --locked without a shell-escape lock, texMini passes this last in the
+# engine options (%O) so an earlier -shell-escape in an engine command cannot
+# silently enable unrestricted \write18. It equals TeX Live's default policy.
+RESTRICTED_SHELL_ESCAPE_ARG = "-latexoption=-shell-restricted"
+LUATEX_TRAILER_ID_ENV = "TEXMINI_LUATEX_TRAILER_ID"
 
 
 def resolve_source_date_epoch(source_path: Path) -> str:
     configured = os.environ.get("SOURCE_DATE_EPOCH")
     if configured is not None and configured.strip() != "":
         value = configured.strip()
-        if not value.isdigit():
+        if EPOCH_PATTERN.fullmatch(value) is None:
             raise TexMiniError(
                 "Error: SOURCE_DATE_EPOCH must be a non-negative integer Unix timestamp."
             )
@@ -131,14 +162,66 @@ def resolve_source_date_epoch(source_path: Path) -> str:
         probe = None
     if probe is not None and probe.returncode == 0:
         timestamp = probe.stdout.strip()
-        if timestamp.isdigit():
+        if EPOCH_PATTERN.fullmatch(timestamp) is not None:
             return timestamp
     return DEFAULT_SOURCE_DATE_EPOCH
 
 
-def apply_reproducible_env(env: dict[str, str], source_path: Path) -> dict[str, str]:
+def engine_shell_escape_mode(log_path: Path) -> str | None:
+    """The shell-escape mode the engine itself reports in its log header.
+
+    Web2C engines print one fixed status line before the first ``**`` line:
+    ``\\write18 enabled.`` / ``restricted \\write18 enabled.`` /
+    ``\\write18 disabled.`` (pdfTeX, XeTeX) or ``system commands enabled.`` /
+    ``restricted system commands enabled.`` (LuaTeX). It is the engine's own
+    statement of how it ran, not a heuristic over document output.
+    """
+    try:
+        with log_path.open("r", encoding="utf-8", errors="replace") as handle:
+            header = []
+            for line in handle:
+                if line.startswith("**") or len(header) >= 20:
+                    break
+                header.append(line.strip())
+    except OSError:
+        return None
+    for line in header:
+        if line in {"\\write18 enabled.", "system commands enabled."}:
+            return "unrestricted"
+        if line in {"restricted \\write18 enabled.", "restricted system commands enabled."}:
+            return "restricted"
+        if line in {"\\write18 disabled.", "system commands disabled."}:
+            return "disabled"
+    return None
+
+
+def luatex_trailer_id(source_date_epoch: str, document: str) -> str:
+    """A path-independent PDF /ID for reproducible LuaLaTeX builds.
+
+    LuaTeX derives its default trailer /ID from the absolute output path, so the
+    same project built in two directories differs in /ID only. texMini's
+    latexmkrc sets this value with LuaTeX's \\pdfvariable trailerid instead.
+    """
+    import hashlib
+
+    digest = hashlib.md5(f"{source_date_epoch}\0{document}".encode("utf-8")).hexdigest()
+    return digest.upper()
+
+
+def apply_reproducible_env(
+    env: dict[str, str], source_path: Path, source_date_epoch: str | None = None
+) -> dict[str, str]:
     reproducible_env = env.copy()
-    reproducible_env["SOURCE_DATE_EPOCH"] = resolve_source_date_epoch(source_path)
+    # kpathsea reads shell_escape (and its program-suffixed forms) from the
+    # environment before texmf.cnf; a host setting must not enable \write18.
+    # Explicit --shell-escape is passed to latexmk and is unaffected.
+    for name in shell_escape_variables(reproducible_env):
+        del reproducible_env[name]
+    reproducible_env["SOURCE_DATE_EPOCH"] = (
+        source_date_epoch
+        if source_date_epoch is not None
+        else resolve_source_date_epoch(source_path)
+    )
     reproducible_env["FORCE_SOURCE_DATE"] = "1"
     reproducible_env["TZ"] = "UTC"
     return reproducible_env
@@ -630,100 +713,216 @@ def _project_root_for(tex_file: str) -> Path:
     return project_root
 
 
-def _install_and_verify_locked_packages(
+def locked_latexmk_rc_args(cwd: Path) -> list[str]:
+    """latexmk rc arguments for locked builds.
+
+    ``-norc`` stops latexmk from reading the user's ~/.latexmkrc (or
+    $XDG_CONFIG_HOME/latexmk/latexmkrc) and any system rc file. texMini's own
+    rc file and the project's rc file are then read explicitly, in the same
+    order latexmk uses automatically, so project configuration is preserved.
+    """
+    args = ["-norc", "-r", os.fspath(Path(__file__).with_name("texmini_latexmkrc"))]
+    for name in (".latexmkrc", "latexmkrc"):
+        candidate = cwd / name
+        if candidate.is_file():
+            args.extend(["-r", os.fspath(candidate)])
+            break
+    return args
+
+
+def _prepare_locked_view(
     root: Path,
     lock: ProjectLock,
     request: BuildRequest,
     engine: str,
-    env: dict[str, str],
+    manifest,
     reporter: Reporter,
-) -> BuildOutcome | None:
-    installed = installed_tinytex_packages(root, env=env, reporter=reporter)
-    missing_locked = [pkg.name for pkg in lock.packages if pkg.name not in installed]
+    source=None,
+) -> RuntimeView | BuildOutcome:
+    """Compose the isolated TeX view for a locked build.
 
-    if managed_executable(root, engine) is None:
+    The view contains exactly the pristine TinyTeX baseline plus the packages
+    recorded in texmini.lock. Nothing here writes to the shared runtime.
+    ``source`` is a verified archival bundle that replaces the repository.
+    """
+    # Populating the store from a bundle the user named is allowed even with
+    # --no-install: the bundle is an explicit, verified, offline source.
+    auto_install = request.auto_install or source is not None
+
+    def disabled(message: str) -> BuildOutcome:
+        env = tinytex_env(root)
+        layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
+        return BuildOutcome(
+            1,
+            monotonic() - request.started_at,
+            pdf_snapshot(layout.pdf_path) != pdf_before,
+            failure_kind=FailureKind.DISABLED,
+            primary_error=PrimaryError(message),
+            layout=layout,
+        )
+
+    state_dir = runtime_state_dir(root)
+    ensure_state_dir_writable(state_dir, root)
+    metadata = read_runtime_metadata(root) or {}
+    platform_key = str(metadata.get("platform") or tinytex_platform_key())
+    baseline = load_baseline(root, state_dir, platform_key)
+    if baseline is None:
+        if not auto_install:
+            return disabled(
+                "The pristine TinyTeX baseline for locked builds is not recorded; "
+                "rerun without --no-install to record it"
+            )
+        if source is not None:
+            baseline = reconstruct_baseline(
+                root, state_dir, platform_key, reporter, source=source
+            )
+        else:
+            baseline = reconstruct_baseline(root, state_dir, platform_key, reporter)
+    repository = source if source is not None else effective_repository(manifest, lock.repository)
+    try:
+        resolution = resolve_locked_packages(
+            baseline,
+            lock,
+            state_dir,
+            repository,
+            auto_install=auto_install,
+            reporter=reporter,
+        )
+    except LockDriftError as drift:
+        layout, pdf_before = resolve_layout_and_snapshot(request, tinytex_env(root), reporter)
+        return BuildOutcome(
+            1,
+            monotonic() - request.started_at,
+            pdf_snapshot(layout.pdf_path) != pdf_before,
+            failure_kind=FailureKind.LOCK_DRIFT,
+            primary_error=PrimaryError(str(drift)),
+            layout=layout,
+        )
+    if resolution.missing:
+        return disabled(
+            f"Locked packages are not installed: {', '.join(resolution.missing)}"
+        )
+    view = ensure_view(
+        root,
+        state_dir,
+        baseline,
+        resolution.entries,
+        snapshot_id=lock.snapshot_id,
+        engine=engine,
+        reporter=reporter,
+    )
+    if reporter.verbose:
+        reporter.status(
+            f"Using isolated locked view {view.key[:12]} ({view.link_mode}) at {view.path}"
+        )
+    if managed_executable(view.path, engine) is None:
         engine_pkg = TINYTEX_ENGINE_PACKAGES.get(engine)
         locked_names = {pkg.name for pkg in lock.packages}
-        if engine_pkg and engine_pkg in locked_names:
-            if engine_pkg not in missing_locked:
-                missing_locked.append(engine_pkg)
-        elif engine_pkg:
+        if engine_pkg and engine_pkg not in locked_names:
             raise TexMiniError(
                 f"Error: Engine '{engine}' is not installed and its package "
                 f"'{engine_pkg}' is not recorded in texmini.lock. "
                 f"Run `texmini --lock --engine {engine} {request.tex_file}` to update the lockfile."
             )
-
-    if missing_locked:
-        if not request.auto_install:
-            layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
-            return BuildOutcome(
-                1,
-                monotonic() - request.started_at,
-                pdf_snapshot(layout.pdf_path) != pdf_before,
-                failure_kind=FailureKind.DISABLED,
-                primary_error=PrimaryError(
-                    f"Locked packages are not installed: {', '.join(missing_locked)}"
-                ),
-                layout=layout,
-            )
-        noun = "package" if len(missing_locked) == 1 else "packages"
-        reporter.status(
-            f"Installing {len(missing_locked)} locked {noun} from snapshot "
-            f"{lock.snapshot_id}: {', '.join(missing_locked)}"
-        )
-        install_result = install_tinytex_packages(
-            root,
-            missing_locked,
-            env,
-            reporter,
-            repository=lock.repository,
-            tlpdb_sha256=lock.tlpdb_sha256,
-            tlpdb_path=lock.tlpdb_path,
-        )
-        if install_result.returncode != 0:
-            layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
-            return BuildOutcome(
-                install_result.returncode,
-                monotonic() - request.started_at,
-                pdf_snapshot(layout.pdf_path) != pdf_before,
-                failure_kind=FailureKind.INSTALL_FAILED,
-                layout=layout,
-            )
-        installed = installed_tinytex_packages(root, env=env, reporter=reporter)
-
-    drift: list[str] = []
-    for pkg in lock.packages:
-        if pkg.name not in installed:
-            drift.append(f"{pkg.name} (missing)")
-        elif pkg.revision is not None and installed[pkg.name] != pkg.revision:
-            drift.append(
-                f"{pkg.name} (expected r{pkg.revision}, found r{installed[pkg.name]})"
-            )
-    if drift:
         raise TexMiniError(
-            f"Error: Managed runtime drifted from texmini.lock: {', '.join(drift)}. "
-            f"Delete {root} to recreate a clean runtime for snapshot "
-            f"'{lock.snapshot_id}', or run `texmini --lock {request.tex_file}` to update the lockfile."
+            f"Error: Locked runtime does not provide the '{engine}' engine at {view.path}."
         )
+    return view
 
-    if managed_executable(root, engine) is None:
-        raise TexMiniError(
-            f"Error: Locked runtime does not provide the '{engine}' engine at {root}."
-        )
-    return None
+
+@contextmanager
+def offline_scope(enabled: bool):
+    """Disable every texMini download for the duration of a build.
+
+    The flag is an environment variable so that it also reaches the tlmgr
+    download helper (``python -m texmini._download``) in subprocesses.
+    """
+    from ._download import OFFLINE_ENVIRONMENT_VARIABLE
+
+    if not enabled:
+        yield
+        return
+    previous = os.environ.get(OFFLINE_ENVIRONMENT_VARIABLE)
+    os.environ[OFFLINE_ENVIRONMENT_VARIABLE] = "1"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(OFFLINE_ENVIRONMENT_VARIABLE, None)
+        else:
+            os.environ[OFFLINE_ENVIRONMENT_VARIABLE] = previous
+
+
+def _early_outcome(
+    request: BuildRequest, kind: FailureKind, error: TexMiniError
+) -> BuildOutcome:
+    message = str(error)
+    if message.startswith("Error: "):
+        message = message[len("Error: "):]
+    return BuildOutcome(
+        1,
+        monotonic() - request.started_at,
+        False,
+        failure_kind=kind,
+        primary_error=PrimaryError(message),
+        layout=default_build_layout(request.tex_file),
+    )
+
+
+def _open_offline_source(
+    request: BuildRequest, lock: ProjectLock, manifest, root: Path
+):
+    """Verify the archival bundle (if any) before anything is installed.
+
+    Returns the bundle source, or None for --offline without a bundle. Fails
+    before any state is created when no runtime is installed and none can be
+    taken from the bundle.
+    """
+    source = None
+    if request.bundle is not None:
+        from .bundle import BundleSource, verify_bundle
+
+        source = BundleSource.open(request.bundle)
+        verify_bundle(source, lock, manifest)
+    if not root.exists():
+        platform_key = tinytex_platform_key()
+        asset = manifest.assets.get(platform_key)
+        if source is None or asset is None or not source.has_runtime_asset(asset.filename):
+            hint = (
+                "Re-create the bundle with `texmini bundle --include-runtime`"
+                if source is not None
+                else "Pass --bundle with a bundle made by `texmini bundle --include-runtime`"
+            )
+            raise OfflineError(
+                f"Error: No TinyTeX runtime for snapshot '{lock.snapshot_id}' is installed "
+                f"at {root}, and downloads are disabled (--offline/--bundle). {hint}, or "
+                "install the runtime while online with `texmini install-tinytex`."
+            )
+    return source
 
 
 def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
+    views: list[RuntimeView] = []
+    with offline_scope(request.offline or request.bundle is not None):
+        outcome = _run_build_in_runtime(request, reporter, views)
+    if views:
+        outcome.runtime_view = views[0].key
+    return outcome
+
+
+def _run_build_in_runtime(
+    request: BuildRequest, reporter: Reporter, views: list[RuntimeView]
+) -> BuildOutcome:
     lock: ProjectLock | None = None
     manifest = load_runtime_manifest()
-    effective_shell_escape = (
-        request.shell_escape or "-shell-escape" in request.latexmk_args
+    effective_shell_escape = request.shell_escape or any(
+        is_shell_escape_argument(arg) for arg in request.latexmk_args
     )
     engine = request.engine
 
     if request.locked:
         lock = load_lockfile(lockfile_path(request.tex_file))
+        check_container_lock(lock)
         if (
             request.explicit_engine is not None
             and request.explicit_engine != lock.engine
@@ -733,6 +932,21 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
                 f"texmini.lock engine '{lock.engine}'."
             )
         engine = lock.engine
+        selectors = engine_selector_arguments(request.latexmk_args)
+        if selectors:
+            raise TexMiniError(
+                f"Error: --locked builds with the engine in texmini.lock ({lock.engine}); "
+                f"remove the latexmk engine option(s) {', '.join(selectors)}."
+            )
+        overrides = engine_override_arguments(request.latexmk_args)
+        if overrides and not lock.shell_escape:
+            raise TexMiniError(
+                "Error: --locked rejects latexmk arguments that replace or extend the "
+                f"TeX engine command ({', '.join(overrides)}): they can enable shell "
+                "escape that texmini.lock (shell_escape: false) does not permit. Put "
+                "build settings in the project latexmkrc, or re-lock with "
+                "`texmini --lock --shell-escape` if the document needs them."
+            )
         if effective_shell_escape and not lock.shell_escape:
             raise TexMiniError(
                 "Error: --shell-escape is not permitted by texmini.lock "
@@ -764,11 +978,28 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
                 host_leaks=tuple(host_leaks),
             )
 
-    install_tinytex_runtime(root, reporter)
-    env = tinytex_env(root)
-    if request.reproducible:
-        env = apply_reproducible_env(env, Path(request.tex_file).resolve())
-
+    source = None
+    if lock is not None and (request.offline or request.bundle is not None):
+        try:
+            source = _open_offline_source(request, lock, manifest, root)
+        except IntegrityError as error:
+            return _early_outcome(request, FailureKind.INTEGRITY, error)
+        except OfflineError as error:
+            return _early_outcome(request, FailureKind.DISABLED, error)
+    try:
+        if source is not None:
+            install_tinytex_runtime(root, reporter, source=source)
+        else:
+            install_tinytex_runtime(root, reporter)
+    except IntegrityError as error:
+        if lock is None:
+            raise
+        return _early_outcome(request, FailureKind.INTEGRITY, error)
+    except OfflineError as error:
+        if lock is None:
+            raise
+        return _early_outcome(request, FailureKind.DISABLED, error)
+    extra_managed_roots: tuple[Path, ...] = ()
     if lock is not None:
         locked_request = BuildRequest(
             engine,
@@ -782,14 +1013,41 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             shell_escape=effective_shell_escape,
             explicit_engine=request.explicit_engine,
         )
-        locked_failure = _install_and_verify_locked_packages(
-            root, lock, locked_request, engine, env, reporter
+        try:
+            prepared = _prepare_locked_view(
+                root, lock, locked_request, engine, manifest, reporter, source=source
+            )
+        except IntegrityError as error:
+            return _early_outcome(request, FailureKind.INTEGRITY, error)
+        except OfflineError as error:
+            return _early_outcome(request, FailureKind.DISABLED, error)
+        if isinstance(prepared, BuildOutcome):
+            return prepared
+        views.append(prepared)
+        # From here on the locked build sees only its isolated view.
+        root = prepared.path
+        extra_managed_roots = prepared.source_roots
+        env = view_env(root)
+    else:
+        env = tinytex_env(root)
+    if request.reproducible:
+        ignored = shell_escape_variables(os.environ)
+        if ignored:
+            reporter.warning(
+                "Warning: Ignored shell-escape settings inherited from the environment "
+                f"under --reproducible: {', '.join(ignored)}"
+            )
+        env = apply_reproducible_env(
+            env, Path(request.tex_file).resolve(), request.source_date_epoch
         )
-        if locked_failure is not None:
-            return locked_failure
-    elif request.auto_install:
+        if engine == "lualatex":
+            env[LUATEX_TRAILER_ID_ENV] = luatex_trailer_id(
+                env["SOURCE_DATE_EPOCH"], Path(request.tex_file).name
+            )
+
+    if lock is None and request.auto_install:
         ensure_tinytex_engine(root, engine, env, reporter)
-    elif managed_executable(root, engine) is None:
+    elif lock is None and managed_executable(root, engine) is None:
         layout, pdf_before = resolve_layout_and_snapshot(request, env, reporter)
         return BuildOutcome(
             1,
@@ -803,11 +1061,15 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             layout=layout,
         )
 
+    latexmk_args = list(request.latexmk_args)
+    if lock is not None:
+        restricted = [] if effective_shell_escape else [RESTRICTED_SHELL_ESCAPE_ARG]
+        latexmk_args = [*locked_latexmk_rc_args(Path.cwd()), *restricted, *latexmk_args]
     effective_request = BuildRequest(
         engine,
         request.auto_install,
         request.tex_file,
-        request.latexmk_args,
+        latexmk_args,
         request.started_at,
         lock=request.lock,
         locked=request.locked,
@@ -990,10 +1252,10 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
         layout, pdf_before = resolve_layout_and_snapshot(
             effective_request, env, reporter
         )
-        needs_fls = (
-            effective_request.lock
-            and not (layout.aux_dir / f"{layout.jobname}.fls").is_file()
-        )
+        # --lock records packages from the recorder output of this very run.
+        # An existing .fls may come from an earlier build in a different tree
+        # (for example an isolated --locked view), so always recompile.
+        needs_fls = effective_request.lock
         result = run_tinytex_compile(
             effective_request.engine,
             effective_request.latexmk_args,
@@ -1191,12 +1453,30 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
                 layout=layout,
             )
 
+        if lock is not None and not lock.shell_escape:
+            if engine_shell_escape_mode(layout.log_path) == "unrestricted":
+                host_leaks.append(
+                    "The TeX engine ran with unrestricted shell escape (\\write18), which "
+                    "texmini.lock does not permit (shell_escape: false); a project "
+                    "latexmkrc may have changed the engine command"
+                )
+                return BuildOutcome(
+                    1,
+                    elapsed,
+                    pdf_changed,
+                    failure_kind=FailureKind.HERMETIC_VIOLATION,
+                    primary_error=PrimaryError(f"Locked build rejected: {host_leaks[-1]}."),
+                    layout=layout,
+                    host_leaks=tuple(host_leaks),
+                )
+
         if effective_request.reproducible:
             leaked_fonts = detect_system_font_leaks(
                 root,
                 layout.aux_dir / f"{layout.jobname}.fls",
                 layout.log_path,
                 project_root=_project_root_for(effective_request.tex_file),
+                extra_roots=extra_managed_roots,
             )
             for font_path in leaked_fonts:
                 host_leaks.append(
@@ -1233,9 +1513,23 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
                     env=env,
                     reporter=reporter,
                 )
-                written_lock = write_lockfile(
-                    lockfile_path(effective_request.tex_file), project_lock
+                target_lock = lockfile_path(effective_request.tex_file)
+                container_image, container_platform = container_lock_fields(target_lock)
+                project_lock = replace(
+                    project_lock,
+                    container_image=container_image,
+                    container_platform=container_platform,
                 )
+                written_lock = write_lockfile(target_lock, project_lock)
+
+        receipt = None
+        written_receipt: Path | None = None
+        if request.receipt is not None and lock is not None and request.reproducible:
+            if not incomplete_document_warnings(document_warnings(layout.log_path)):
+                receipt = _build_receipt(
+                    request, lock, layout, env, views, extra_managed_roots
+                )
+                written_receipt = write_receipt(request.receipt, receipt)
 
         return BuildOutcome(
             0,
@@ -1244,6 +1538,8 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
             layout=layout,
             host_leaks=tuple(host_leaks),
             lockfile_written=written_lock,
+            receipt=receipt,
+            receipt_written=written_receipt,
         )
     return BuildOutcome(
         result.returncode,
@@ -1264,6 +1560,40 @@ def _run_build(request: BuildRequest, reporter: Reporter) -> BuildOutcome:
     )
 
 
+def _receipt_container() -> dict[str, str] | None:
+    """The image a ``--container`` run was launched with, recorded only inside it."""
+    from .container import IMAGE_ENV, PLATFORM_ENV, in_texmini_image
+
+    image = os.environ.get(IMAGE_ENV, "").strip()
+    if not in_texmini_image() or not image:
+        return None
+    return {"image": image, "platform": os.environ.get(PLATFORM_ENV, "").strip() or "linux/amd64"}
+
+
+def _build_receipt(request, lock, layout, env, views, managed_roots):
+    from .receipt import build_receipt, latexmkrc_in_effect
+    from .view import ensure_view_cache
+
+    # The view's writable runtime cache (luaotfload font caches) is managed state.
+    cache = ensure_view_cache(views[0].path) if views else None
+    managed_roots = (*managed_roots, *((cache,) if cache is not None else ()))
+
+    return build_receipt(
+        layout=layout,
+        lock=lock,
+        lock_path=lockfile_path(request.tex_file),
+        latexmk_args=request.latexmk_args,
+        tex_file=request.tex_file,
+        engine=lock.engine,
+        source_date_epoch=env["SOURCE_DATE_EPOCH"],
+        platform=tinytex_platform_key(),
+        view_key=views[0].key if views else None,
+        managed_roots=managed_roots,
+        latexmkrc=latexmkrc_in_effect(Path.cwd()),
+        container=_receipt_container(),
+    )
+
+
 def run_tinytex_backend(
     engine: str,
     auto_install: bool,
@@ -1278,6 +1608,10 @@ def run_tinytex_backend(
     reproducible: bool = False,
     shell_escape: bool = False,
     explicit_engine: str | None = None,
+    offline: bool = False,
+    bundle: Path | str | None = None,
+    receipt: Path | str | None = None,
+    source_date_epoch: str | None = None,
 ) -> BuildOutcome:
     started_at = monotonic() if started_at is None else started_at
     reporter = reporter or Reporter(verbose)
@@ -1292,6 +1626,10 @@ def run_tinytex_backend(
         reproducible=reproducible,
         shell_escape=shell_escape,
         explicit_engine=explicit_engine,
+        offline=offline or bundle is not None,
+        bundle=Path(bundle) if bundle is not None else None,
+        receipt=Path(receipt) if receipt is not None else None,
+        source_date_epoch=source_date_epoch,
     )
     with span(
         "document_build",
@@ -1329,6 +1667,8 @@ def run_document_build(
         reproducible=config.reproducible,
         shell_escape=config.shell_escape,
         explicit_engine=config.engine,
+        offline=config.offline,
+        bundle=config.bundle,
     )
 
 
@@ -1369,6 +1709,8 @@ def report_build_result(
         reporter.status(f"{layout.display_pdf} is up to date ({elapsed})")
     if outcome.lockfile_written is not None:
         reporter.status(f"Wrote {layout._display_path(outcome.lockfile_written)}")
+    if outcome.receipt_written is not None:
+        reporter.status(f"Wrote {layout._display_path(outcome.receipt_written)}")
     if clean:
         cleanup_auxiliary_files(tex_file, layout)
         reporter.status("Removed auxiliary build files.")

@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "texmini_version": "0.7.1",
+  "snapshot_id": "tl-2026.08",
+  "repository": "https://tmnet.alexmiller.phd/snapshots/tl-2026.08/tlnet",
+  "tlpdb_sha256": "fb1e2d54db008dfdfe892a04432cc53e5521815e47580e2023e3a6e2ee83009c",
+  "tlpdb_path": "tlpkg/texlive.tlpdb.xz",
+  "engine": "pdflatex",
+  "shell_escape": false,
+  "packages": [
+    {
+      "name": "amsfonts",
+      "revision": 77682
+    },
+    {
+      "name": "cm",
+      "revision": 57963
+    },
+    {
+      "name": "epstopdf-pkg",
+      "revision": 79461
+    },
+    {
+      "name": "graphics",
+      "revision": 79234
+    },
+    {
+      "name": "graphics-cfg",
+      "revision": 41448
+    },
+    {
+      "name": "graphics-def",
+      "revision": 76719
+    },
+    {
+      "name": "kpathsea",
+      "revision": 79498
+    },
+    {
+      "name": "l3backend",
+      "revision": 78544
+    },
+    {
+      "name": "latex",
+      "revision": 79618
+    },
+    {
+      "name": "latexconfig",
+      "revision": 68923
+    }
+  ]
+}

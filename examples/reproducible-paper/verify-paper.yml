@@ -1,0 +1,62 @@
+# Reusable GitHub Actions workflow: reproduce a paper from raw data and verify
+# that its committed PDF is byte-identical to a fresh build.
+#
+# Copy to .github/workflows/verify-paper.yml in the paper's repository. It
+# expects this example's layout at the repository root (analysis/run.py,
+# analysis/check_ledger.py, pubdata.toml, generated/, paper.tex, texmini.lock,
+# paper.receipt.json); for a paper in a subdirectory, set
+# defaults.run.working-directory. See docs/ci-verification.md.
+#
+# Platform: paper.receipt.json records the platform that produced pdf_sha256
+# ("platform": "darwin" for this example). Run this job on that platform.
+# For a receipt that verifies on any OS, build it with
+# `texmini --container --locked --reproducible --receipt paper.tex`; then
+# `texmini verify` rebuilds in the same digest-pinned image, and a Linux runner
+# with Docker works (runs-on: ubuntu-24.04).
+
+name: Verify paper
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Pin the texMini release that wrote the receipt (texmini_version in it).
+  # `texmini verify` needs a release that includes it (0.7.1 or later).
+  TEXMINI: texmini==0.7.1
+  SOURCE_DATE_EPOCH: "1767225600"
+  PYTHONHASHSEED: "0"
+  TZ: UTC
+  MPLBACKEND: Agg
+
+jobs:
+  verify:
+    # The receipt was produced on darwin; pin the runner to match it.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+
+      - name: Reproduce the analysis from raw data
+        run: uv run --frozen python analysis/run.py
+
+      - name: Tracked results match the analysis exactly
+        run: |
+          git diff --exit-code -- generated pubdata.toml
+          test -z "$(git status --porcelain -- generated pubdata.toml)"
+
+      - name: Ledger matches the files and the receipt
+        run: uv run --frozen python analysis/check_ledger.py
+
+      # Exit codes: 0 verified, 1 not verified, 2 usage/receipt error,
+      # 3 inconclusive (e.g. a different platform, or no container engine for a
+      # container receipt). Every nonzero code, 3 included, must fail CI:
+      # GitHub runs `run:` steps with `bash -e`, so any nonzero exit fails here.
+      - name: Rebuild the PDF and verify it byte for byte
+        shell: bash
+        run: uvx "$TEXMINI" verify --json paper.tex

@@ -1,0 +1,34 @@
+\documentclass{article}
+\usepackage{graphicx}
+% Every reported number comes from the tracked analysis outputs in generated/.
+\input{generated/results.tex}
+
+\title{Dose and response: a reproducible example}
+\author{texMini}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Results}
+Across \ResultN{} trials, the response rises by \ResultSlope{} units per mg
+(standard error \ResultSlopeSE{}). The intercept is \ResultIntercept{}
+(standard error \ResultInterceptSE{}), and the model explains $R^2 =
+\ResultRSquared{}$ of the variance. Table~\ref{tab:fit} reports the fit and
+Figure~\ref{fig:fit} shows it against the data.
+
+\begin{table}[h]
+  \centering
+  \input{generated/table-regression.tex}
+  \caption{Ordinary least squares fit of response on dose.}
+  \label{tab:fit}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.6\linewidth]{generated/fig-dose-response.pdf}
+  \caption{Trials and the fitted line.}
+  \label{fig:fit}
+\end{figure}
+
+\end{document}

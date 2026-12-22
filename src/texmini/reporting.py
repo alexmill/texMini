@@ -418,6 +418,13 @@ def report_failure(
             "Hermetic locked builds disallow host-environment dependencies "
             "(--shell-escape or OS system fonts outside the managed runtime)."
         )
+    elif outcome.failure_kind == FailureKind.INTEGRITY:
+        reporter.error(
+            "Integrity verification failed: texMini refused an artifact whose digest "
+            "does not match texmini.lock or the pinned runtime manifest. Nothing was "
+            "extracted or compiled."
+        )
+        return
     elif outcome.failure_kind == FailureKind.CEILING:
         reporter.error(
             f"Automatic package installation stopped after {MAX_INSTALL_ROUNDS} rounds."

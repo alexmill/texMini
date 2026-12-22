@@ -1,0 +1,38 @@
+{
+  "container": null,
+  "document": "paper.tex",
+  "engine": "pdflatex",
+  "host_leaks": [],
+  "inputs": {
+    "generated/fig-dose-response.pdf": "63e282d1eb8118d0bbdc3a0b057f4e4b7d968e461d2511e00cd6f919d4c684f2",
+    "generated/results.tex": "862d4efdef03d7a914343a3edba1e611b098cf8938607d4c9ebf0bb8be7dea81",
+    "generated/table-regression.tex": "4245a36031c4f7a1792d5e7ca9bc8b1ca8410004ffdb2de9ae5d824912d589c3",
+    "paper.tex": "f361fd2032e105e1428ed352560124a5ac5b97c638e04dd4f495c26f5e2e6e44"
+  },
+  "jobname": "paper",
+  "latexmk_args": [],
+  "latexmkrc": null,
+  "lock_sha256": "c2332940969ad891a545f4b6f87b7f8d58ab808a68c4e065c1880e5773f97e22",
+  "packages": {
+    "amsfonts": 77682,
+    "cm": 57963,
+    "epstopdf-pkg": 79461,
+    "graphics": 79234,
+    "graphics-cfg": 41448,
+    "graphics-def": 76719,
+    "kpathsea": 79498,
+    "l3backend": 78544,
+    "latex": 79618,
+    "latexconfig": 68923
+  },
+  "pdf": "paper.pdf",
+  "pdf_sha256": "baf335a832e90501f3e1af6c74c312a86bcf670a7690a0d63c4fc71da94d1164",
+  "platform": "darwin",
+  "schema_version": 1,
+  "shell_escape": false,
+  "snapshot_id": "tl-2026.08",
+  "source_date_epoch": "1767225600",
+  "texmini_version": "0.7.1",
+  "tlpdb_sha256": "fb1e2d54db008dfdfe892a04432cc53e5521815e47580e2023e3a6e2ee83009c",
+  "view_key": "9f942a75030cc0b7cc38b6c169ada45b9b14489dd07dd8eab8ef6a4734b288fc"
+}
