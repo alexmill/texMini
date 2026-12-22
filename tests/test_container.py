@@ -425,8 +425,11 @@ class EngineDetectionTests(unittest.TestCase):
         def run(args):
             if args[1] == "--version":
                 return _completed(stdout="Docker version 29")
-            if "{{json .SecurityOptions}}" in args:
-                return _completed(stdout='["name=seccomp,profile=builtin","name=rootless"]\n')
+            if "{{json .}}" in args:
+                return _completed(stdout=json.dumps({
+                    "OSType": "linux", "ServerErrors": None, "Driver": "overlay2",
+                    "SecurityOptions": ["name=seccomp,profile=builtin", "name=rootless"],
+                }) + "\n")
             return _completed(stdout="true\n")
 
         both = detect_container_engine(environ={}, which=lambda n: f"/bin/{n}", run=run)

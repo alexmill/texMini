@@ -10,6 +10,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
 
+from ._process import (
+    deferred_signals,
+    group_popen_kwargs,
+    kill_process_tree,
+    stop_process_tree,
+)
 from ._trace import span
 from .fonts import detect_system_font_leaks, scalable_font_candidates
 from .lockfile import (
@@ -129,6 +135,9 @@ JOB_AUX_EXTENSIONS = [*AUX_EXTENSIONS, "xdy"]
 FIXED_AUXILIARY_FILES = ["missfont.log"]
 GENERATED_DIRECTORIES = ["_minted", "_minted-{jobname}"]
 LAYOUT_HOOK_TIMEOUT_SECONDS = 60.0
+# texMini exits 78 only from the in-image platform self-check
+# (container.EXIT_CONTAINER_PLATFORM; not imported to keep builds light).
+EXIT_RESERVED_PLATFORM = 78
 DEFAULT_SOURCE_DATE_EPOCH = "0"
 EPOCH_PATTERN = re.compile(r"[0-9]{1,12}")
 # Under --locked without a shell-escape lock, texMini passes this last in the
@@ -357,6 +366,7 @@ def run_tinytex_compile(
             env=env,
             cwd=cwd,
             check=False,
+            process_group=True,
         )
 
 
@@ -457,6 +467,9 @@ def run_tinytex_compile_with_layout(
         "stderr": subprocess.STDOUT,
         "text": True,
         "bufsize": 1,
+        # Own process group: an interrupt stops pdflatex & co., not only latexmk.
+        # stdin is a pipe and TeX runs in nonstopmode, so nothing reads the TTY.
+        **group_popen_kwargs(),
     }
     output_parts: list[str] = []
     layout: BuildLayout | None = None
@@ -467,9 +480,8 @@ def run_tinytex_compile_with_layout(
         with span(
             "subprocess", command=Path(args[0]).name, argument_count=len(args)
         ) as command_trace:
-            process = subprocess.Popen(args, **options)
-            assert process.stdout is not None
-            assert process.stdin is not None
+            process: subprocess.Popen[str] | None = None
+            reader: threading.Thread | None = None
 
             def read_output() -> None:
                 try:
@@ -480,11 +492,17 @@ def run_tinytex_compile_with_layout(
                 finally:
                     line_queue.put(None)
 
-            reader = threading.Thread(target=read_output, daemon=True)
-            reader.start()
             deadline = monotonic() + LAYOUT_HOOK_TIMEOUT_SECONDS
             protocol_failed = False
             try:
+                # A Ctrl-C/SIGTERM/SIGHUP while latexmk starts takes effect only
+                # once it is known, so the except clause below can stop it.
+                with deferred_signals():
+                    process = subprocess.Popen(args, **options)
+                    assert process.stdout is not None
+                    assert process.stdin is not None
+                    reader = threading.Thread(target=read_output, daemon=True)
+                    reader.start()
                 while True:
                     timeout = (
                         None
@@ -495,7 +513,7 @@ def run_tinytex_compile_with_layout(
                         item = line_queue.get(timeout=timeout)
                     except queue.Empty:
                         protocol_failed = True
-                        process.kill()
+                        kill_process_tree(process)
                         continue
                     if item is None:
                         break
@@ -515,20 +533,27 @@ def run_tinytex_compile_with_layout(
                             layout = None
                             before = None
                             protocol_failed = True
-                            process.kill()
+                            kill_process_tree(process)
                         continue
                     output_parts.append(item)
                     if reporter.verbose:
                         print(item, end="", flush=True)
             except BaseException:
-                process.kill()
-                if not process.stdin.closed:
+                # Ctrl-C, SIGTERM/SIGHUP (texmini._process.Terminated), or an
+                # error: stop latexmk's whole process group. A surviving
+                # pdflatex would keep the output pipe open and block the reader.
+                if process is None:
+                    raise
+                stop_process_tree(process)
+                if process.stdin is not None and not process.stdin.closed:
                     try:
                         process.stdin.close()
-                    except BrokenPipeError:
+                    except (BrokenPipeError, OSError):
                         pass
-                process.wait()
-                reader.join()
+                if reader is not None:
+                    reader.join(timeout=5)
+                if process.stdout is not None and not (reader and reader.is_alive()):
+                    process.stdout.close()
                 raise
             if not process.stdin.closed:
                 try:
@@ -1683,6 +1708,11 @@ def report_build_result(
     layout = outcome.layout or default_build_layout(tex_file)
     if outcome.returncode != 0:
         report_failure(outcome, tex_file, auto_install, reporter)
+        if outcome.returncode == EXIT_RESERVED_PLATFORM:
+            # 78 is reserved for the in-image platform self-check
+            # (container.EXIT_CONTAINER_PLATFORM); a latexmk status of 78 (a
+            # latexmkrc's `exit 78`) is an ordinary build failure.
+            return 1
         return outcome.returncode
     warnings = document_warnings(layout.log_path)
     if not verbose:

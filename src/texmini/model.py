@@ -28,6 +28,7 @@ class OfflineError(TexMiniError):
 
 class FailureKind(str, Enum):
     CEILING = "ceiling"
+    CONTAINER_PLATFORM = "container_platform"
     CONTAINER_UNAVAILABLE = "container_unavailable"
     DISABLED = "disabled"
     HERMETIC_VIOLATION = "hermetic_violation"

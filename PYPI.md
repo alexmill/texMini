@@ -42,6 +42,7 @@ package revisions and fixes the build time. Add `--receipt` to record a build
 receipt that `texmini verify paper.tex` later checks byte for byte. For
 identical pdfLaTeX output across operating systems, use the same
 [digest-pinned Linux/amd64 image](https://github.com/alexmill/texMini#optional-docker),
-source bytes, and `SOURCE_DATE_EPOCH`. Shell escape remains opt-in.
+source bytes, and `SOURCE_DATE_EPOCH`, with Docker, Podman, or Apple's
+`container`. Shell escape remains opt-in.
 
 See the [complete documentation and safety model](https://github.com/alexmill/texMini#readme).
