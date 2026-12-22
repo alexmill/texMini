@@ -151,6 +151,49 @@ jobs:
             -v "$arbitrary_dir:/work" \
             texmini:release-candidate-amd64 simple.tex
           test "$(stat -c %u "$arbitrary_dir/simple.pdf")" = 12345
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        if: matrix.arch == 'amd64'
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Run the live container gate against the release candidate
+        if: matrix.arch == 'amd64'
+        env:
+          REGISTRY_IMAGE: registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+          TEXMINI_CONTAINER_TESTS: "1"
+          TEXMINI_CONTAINER_ENGINE: docker
+          # Rootful Docker on the hosted runner keeps container root as uid 0.
+          TEXMINI_CONTAINER_TEST_ROOT_CONTROL: "1"
+          TEXMINI_CONTAINER_TEST_REPORT: ${{ runner.temp }}/container-live.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The gate needs a registry digest: push the release candidate to a
+          # local registry (Docker allows plain HTTP to 127.0.0.0/8).
+          docker run -d --name texmini-rc-registry -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE"
+          remote=127.0.0.1:5000/texmini:release-candidate
+          docker tag texmini:release-candidate-amd64 "$remote"
+          for _ in $(seq 20); do
+            if docker push "$remote"; then break; fi
+            sleep 1
+          done
+          image="$(docker image inspect "$remote" --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+            | grep '^127\.0\.0\.1:5000/texmini@sha256:' | head -n 1 || true)"
+          if [[ -z "$image" ]]; then
+            echo "Could not push the release candidate to the local registry." >&2
+            exit 1
+          fi
+          TEXMINI_CONTAINER_TEST_IMAGE="$image" uv run --frozen python -m unittest -v tests.test_container_live
+          # The gate skips (exit 0) when it cannot run; require its report.
+          python3 - "$TEXMINI_CONTAINER_TEST_REPORT" <<'EOF'
+          import json, sys
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          print(json.dumps(report, indent=2, sort_keys=True))
+          required = ("engine", "image_digest", "pdf_sha256", "bundle_pdf_sha256", "sigint_exit_seconds")
+          missing = [key for key in required if key not in report]
+          assert not missing, f"missing from the report: {missing}"
+          assert report["pdf_sha256"] == report["bundle_pdf_sha256"], report
+          assert report.get("root_control") is True, "the ownership control did not run"
+          EOF
 
   publish-pypi:
     needs: [package, native-release-validation, docker-smoke]

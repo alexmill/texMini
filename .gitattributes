@@ -1,3 +1,7 @@
 # The reproducible-paper example is verified byte for byte (ledger, receipt,
 # PDF): never convert its line endings on checkout.
 examples/reproducible-paper/** -text
+
+# Shell scripts run under Linux (docker-entrypoint.sh is the image's entrypoint):
+# keep LF so a Windows checkout with core.autocrlf still builds a working image.
+*.sh text eol=lf

@@ -654,6 +654,12 @@ def _main(argv: list[str] | None = None) -> int:
     try:
         config = parse_args(argv)
         reporter = Reporter(config.verbose)
+        if not config.container and os.environ.get("TEXMINI_CONTAINER_PLATFORM"):
+            # Inside texMini's image: refuse to build on another platform than
+            # the host required (an engine that ignored --platform).
+            from .container import check_container_platform
+
+            check_container_platform()
         detected_tex_file = detect_tex_file(
             config.latexmk_args, config.tex_file, reporter
         )
@@ -705,6 +711,12 @@ def _main(argv: list[str] | None = None) -> int:
         )
     except TexMiniError as error:
         reporter.error(str(error))
+        from .model import FailureKind
+
+        if getattr(error, "kind", None) == FailureKind.CONTAINER_PLATFORM:
+            from .container import EXIT_CONTAINER_PLATFORM
+
+            return EXIT_CONTAINER_PLATFORM
         return 1
 
     return report_build_result(
@@ -717,7 +729,7 @@ def _main(argv: list[str] | None = None) -> int:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def _traced_main(argv: list[str] | None) -> int:
     if not os.environ.get("TEXMINI_TRACE"):
         return _main(argv)
     from ._trace import span
@@ -726,6 +738,29 @@ def main(argv: list[str] | None = None) -> int:
         result = _main(argv)
         trace["returncode"] = result
         return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point.
+
+    Ctrl-C (KeyboardInterrupt) exits 130 with "Interrupted.". On POSIX,
+    SIGTERM and SIGHUP take the same clean-up path (child processes and
+    containers are stopped, temporary directories removed) and exit with
+    128 + the signal number: 143 for SIGTERM, 129 for SIGHUP.
+    """
+    from ._process import EXIT_INTERRUPTED, Terminated, termination_signals
+
+    with termination_signals():
+        try:
+            return _traced_main(argv)
+        except KeyboardInterrupt:
+            print("Interrupted.", file=sys.stderr)
+            return EXIT_INTERRUPTED
+        except Terminated as terminated:
+            import signal
+
+            print(f"Terminated ({signal.Signals(terminated.signum).name}).", file=sys.stderr)
+            return terminated.exit_code
 
 
 if __name__ == "__main__":

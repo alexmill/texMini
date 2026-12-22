@@ -343,7 +343,7 @@ You can freeze a TeX Live `tlnet` snapshot (and optional TinyTeX baseline assets
 
 ## Optional Docker
 
-Containers are an opt-in verification layer, never a prerequisite. `--container` runs the same build inside a digest-pinned Linux image with Docker or Podman, so pdfLaTeX output can be byte-identical across macOS, Linux, Windows, and CPUs:
+Containers are an opt-in verification layer, never a prerequisite. `--container` runs the same build inside a digest-pinned Linux image with Docker, Podman, or (from 0.7.2, on macOS 26 and later) Apple's `container`, so pdfLaTeX output can be byte-identical across macOS, Linux, Windows, and CPUs:
 
 ```bash
 # Once: record the image in texmini.lock. Each GitHub Release (0.7.1 and later)
@@ -355,7 +355,7 @@ texmini --lock --container --container-image "$(cat texmini-image.txt)" paper.te
 texmini --locked --reproducible --container paper.tex
 ```
 
-`--locked --container` runs only the image pinned in `texmini.lock` (default platform `linux/amd64`) and rejects mutable tags. Use the `texmini-image.txt` from the release matching your texMini version; the release workflow writes it from the digest of the image it just pushed, and a release is not published without it. The project's git toplevel is mounted at `/work`, files are written as the invoking user, and `SOURCE_DATE_EPOCH` is resolved on the host. `--bundle PATH` mounts the bundle read-only and disables the container's network. See [Container builds](docs/containers.md) for state, engines, and limits.
+`--locked --container` runs only the image pinned in `texmini.lock` (default platform `linux/amd64`) and rejects mutable tags. Use the `texmini-image.txt` from the release matching your texMini version; the release workflow writes it from the digest of the image it just pushed, and a release is not published without it. The project's git toplevel is mounted at `/work`, files are written as the invoking user, and `SOURCE_DATE_EPOCH` is resolved on the host. `--bundle PATH` mounts the bundle read-only and disables the container's network. The engine is not recorded: the image digest and platform identify the build, and in testing the PDF was byte-identical across Docker, Podman, and Apple's `container`. On Windows, run texMini inside WSL2. See [Container builds](docs/containers.md) for state, engines, Windows, and limits.
 
 You can also run the published image directly:
 
@@ -389,7 +389,7 @@ texMini targets ordinary projects that build with real TeX Live, `latexmk`, and 
 - `TEXMINI_STATE_DIR`: writable directory for locked-build views and the package store; defaults to the directory containing the TinyTeX runtime.
 - `TEXMINI_OFFLINE=1`: refuse every texMini download (set automatically by `--offline` and `--bundle`).
 - `TEXMINI_LINK_MODE`: how views link files: `auto` (default), `symlink`, `hardlink`, or `copy`.
-- `TEXMINI_CONTAINER_ENGINE`: `docker` or `podman` (or a path to one) for `--container`; defaults to docker, then podman.
+- `TEXMINI_CONTAINER_ENGINE`: `docker`, `podman`, or `container` (Apple's, macOS only; from 0.7.2), or a path to one, for `--container`; defaults to the first found of docker, podman, then container.
 - `TEXMINI_CONTAINER_STATE`: keep `--container` locked-build state in a named volume or absolute host directory instead of discarding it (`ephemeral`, the default).
 
 ## Examples

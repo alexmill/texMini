@@ -66,10 +66,13 @@ class ReproduciblePaperExampleTests(unittest.TestCase):
             self.assertIn("paper.receipt.json: missing", problems[0])
 
     def test_ci_template_pins_a_texmini_release_and_fails_on_exit_3(self) -> None:
-        from texmini import __version__
+        # The template pins the release that wrote the example's receipt (its
+        # texmini_version), as docs/ci-verification.md asks; it need not be
+        # the version under development, which may not be published yet.
+        recorded = json.loads((EXAMPLE / "paper.receipt.json").read_text())["texmini_version"]
 
         workflow = (EXAMPLE / "verify-paper.yml").read_text(encoding="utf-8")
-        self.assertIn(f"TEXMINI: texmini=={__version__}", workflow)
+        self.assertIn(f"TEXMINI: texmini=={recorded}", workflow)
         self.assertNotRegex(workflow, r"TEXMINI: texmini\s*$")
         self.assertIn("3 inconclusive", workflow)
         self.assertIn('uvx "$TEXMINI" verify --json paper.tex', workflow)

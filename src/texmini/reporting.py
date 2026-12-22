@@ -51,9 +51,70 @@ def gpg_install_guidance() -> str:
     return "Install your operating system's GnuPG package."
 
 
-def _run_command(
-    args: list[str], reporter: Reporter | None = None, **kwargs: object
+def _run_grouped(
+    args: list[str], reporter: Reporter | None, **kwargs: object
 ) -> subprocess.CompletedProcess[str]:
+    """Like ``_run_command``, but the child leads its own process group (POSIX).
+
+    Any exception while it runs (Ctrl-C, SIGTERM/SIGHUP as
+    ``texmini._process.Terminated``) stops the whole group before re-raising,
+    so grandchildren such as pdflatex do not outlive texMini.
+    """
+    from ._process import deferred_signals, group_popen_kwargs, stop_process_tree
+
+    options = dict(kwargs)
+    check = bool(options.pop("check", False))
+    verbose = reporter is not None and reporter.verbose
+    if reporter is not None:
+        options.pop("stdout", None)
+        options.pop("stderr", None)
+        options["stdout"] = subprocess.PIPE
+        options["stderr"] = subprocess.STDOUT
+        options["text"] = True
+    options.update(group_popen_kwargs())
+    process = None
+    try:
+        # A Ctrl-C/SIGTERM/SIGHUP while the child starts takes effect only
+        # once it is known, so the except clause below can stop it.
+        with deferred_signals():
+            process = subprocess.Popen(args, **options)
+        if verbose:
+            output_parts: list[str] = []
+            assert process.stdout is not None
+            for line in process.stdout:
+                output_parts.append(line)
+                print(line, end="", flush=True)
+            stdout, stderr = "".join(output_parts), None
+        else:
+            stdout, stderr = process.communicate()
+        returncode = process.wait()
+    except BaseException:
+        if process is None:
+            raise
+        stop_process_tree(process)
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        raise
+    result = subprocess.CompletedProcess(args, returncode, stdout, stderr)
+    if reporter is not None and not verbose and "--verify-repo=none" not in args:
+        reporter.observe_output(stdout or "")
+    if check and returncode:
+        raise subprocess.CalledProcessError(returncode, args, stdout, stderr)
+    return result
+
+
+def _run_command(
+    args: list[str],
+    reporter: Reporter | None = None,
+    process_group: bool = False,
+    **kwargs: object,
+) -> subprocess.CompletedProcess[str]:
+    if process_group:
+        return _run_grouped(args, reporter, **kwargs)
     if reporter is None:
         direct_options = dict(kwargs)
         check = bool(direct_options.pop("check", False))
@@ -84,14 +145,17 @@ def _run_command(
 
 
 def run_command(
-    args: list[str], reporter: Reporter | None = None, **kwargs: object
+    args: list[str],
+    reporter: Reporter | None = None,
+    process_group: bool = False,
+    **kwargs: object,
 ) -> subprocess.CompletedProcess[str]:
     with span(
         "subprocess",
         command=Path(args[0]).name,
         argument_count=len(args),
     ) as trace:
-        result = _run_command(args, reporter, **kwargs)
+        result = _run_command(args, reporter, process_group, **kwargs)
         trace["returncode"] = result.returncode
         return result
 

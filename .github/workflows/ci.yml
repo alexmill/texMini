@@ -348,3 +348,198 @@ jobs:
             -v "$arbitrary_dir:/work" \
             texmini:test simple.tex
           test "$(stat -c %u "$arbitrary_dir/simple.pdf")" = 12345
+
+  # The live --container gate (tests/test_container_live.py) against one
+  # working-tree image, run by each engine. The image is built once, pushed to
+  # a local registry with its digest preserved, and both engines must produce
+  # byte-identical PDFs from that digest. ubuntu-24.04 is pinned for its
+  # Docker (classic image store) and Podman 4.9 versions.
+  container-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+      - name: Build the working-tree image as an OCI archive
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          context: .
+          platforms: linux/amd64
+          provenance: false
+          outputs: type=oci,dest=${{ runner.temp }}/texmini-image.oci.tar
+          cache-from: type=gha,scope=ci-amd64
+      - name: Record the image manifest digest
+        id: digest
+        run: |
+          set -euo pipefail
+          index="$(tar -xOf "$RUNNER_TEMP/texmini-image.oci.tar" index.json)"
+          printf '%s\n' "$index"
+          digest="$(jq -r '.manifests
+            | if length == 1 and .[0].mediaType == "application/vnd.oci.image.manifest.v1+json"
+              then .[0].digest else error("expected exactly one image manifest") end' <<< "$index")"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Unexpected image digest '$digest'." >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Store the image archive
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: texmini-image-oci
+          path: ${{ runner.temp }}/texmini-image.oci.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  container-live:
+    needs: container-image
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Rootful Docker: texMini maps the user with --user UID:GID. Without
+          # the mapping, container root writes files as uid 0 on this host, so
+          # the gate also runs that control (TEXMINI_CONTAINER_TEST_ROOT_CONTROL).
+          - engine: docker
+            rootless: "false"
+            user-mapping: user
+            root-control: "1"
+          # Rootless Podman: texMini maps the user with --userns=keep-id.
+          - engine: podman
+            rootless: "true"
+            user-mapping: keep-id
+            root-control: "0"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      REGISTRY_IMAGE: registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+      TEXMINI_CONTAINER_ENGINE: ${{ matrix.engine }}
+      TEXMINI_CONTAINER_TEST_ROOT_CONTROL: ${{ matrix.root-control }}
+      REPORT: ${{ github.workspace }}/container-live-${{ matrix.engine }}.json
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Retrieve the image archive
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: texmini-image-oci
+          path: ${{ runner.temp }}/image
+      - name: Prepare rootless Podman
+        if: matrix.engine == 'podman'
+        run: |
+          set -euo pipefail
+          # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor,
+          # which rootless Podman needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # --init needs catatonit.
+          if [[ ! -x /usr/libexec/podman/catatonit ]]; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends catatonit
+          fi
+          sudo mkdir -p /etc/containers/registries.conf.d
+          printf '[[registry]]\nlocation = "127.0.0.1:5000"\ninsecure = true\n' \
+            | sudo tee /etc/containers/registries.conf.d/texmini-ci-registry.conf
+          podman version
+      - name: Serve the image from a local registry with its digest preserved
+        id: image
+        env:
+          IMAGE_DIGEST: ${{ needs.container-image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # Docker treats 127.0.0.0/8 registries as insecure (plain HTTP) by default.
+          docker run -d --name texmini-ci-registry -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE"
+          for _ in $(seq 30); do
+            if curl -fsS http://127.0.0.1:5000/v2/ >/dev/null; then break; fi
+            sleep 1
+          done
+          skopeo --version
+          skopeo copy --preserve-digests --dest-tls-verify=false \
+            --digestfile "$RUNNER_TEMP/pushed-digest" \
+            "oci-archive:$RUNNER_TEMP/image/texmini-image.oci.tar" \
+            docker://127.0.0.1:5000/texmini:ci
+          pushed="$(cat "$RUNNER_TEMP/pushed-digest")"
+          if [[ "$pushed" != "$IMAGE_DIGEST" ]]; then
+            echo "The registry holds $pushed, not the built manifest $IMAGE_DIGEST." >&2
+            exit 1
+          fi
+          echo "ref=127.0.0.1:5000/texmini@$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
+      - name: Check the engine texMini selects and its user mapping
+        env:
+          EXPECTED_ROOTLESS: ${{ matrix.rootless }}
+          EXPECTED_MAPPING: ${{ matrix.user-mapping }}
+        run: |
+          uv run --frozen python - <<'EOF'
+          import os
+          from texmini.container import detect_container_engine
+          engine = detect_container_engine()
+          mapping = engine.spec.user_mapping(engine.rootless)
+          print(engine, "user mapping:", mapping)
+          assert engine.name == os.environ["TEXMINI_CONTAINER_ENGINE"], engine
+          assert str(engine.rootless).lower() == os.environ["EXPECTED_ROOTLESS"], engine
+          assert mapping == os.environ["EXPECTED_MAPPING"], mapping
+          EOF
+      - name: Run the live container gate
+        env:
+          TEXMINI_CONTAINER_TESTS: "1"
+          TEXMINI_CONTAINER_TEST_IMAGE: ${{ steps.image.outputs.ref }}
+          TEXMINI_CONTAINER_TEST_REPORT: ${{ env.REPORT }}
+        run: uv run --frozen python -m unittest -v tests.test_container_live
+      - name: Require a complete report (the gate skips rather than fails without an engine)
+        run: |
+          python3 - "$REPORT" <<'EOF'
+          import json, os, sys
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          print(json.dumps(report, indent=2, sort_keys=True))
+          required = ("engine", "platform", "image_digest", "pdf_sha256", "bundle_pdf_sha256", "sigint_exit_seconds")
+          missing = [key for key in required if key not in report]
+          assert not missing, f"missing from the report: {missing}"
+          assert report["engine"] == os.environ["TEXMINI_CONTAINER_ENGINE"], report["engine"]
+          if os.environ["TEXMINI_CONTAINER_TEST_ROOT_CONTROL"] == "1":
+              assert report.get("root_control") is True, "the ownership control did not run"
+          EOF
+      - name: Store the report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: container-live-${{ matrix.engine }}
+          path: ${{ env.REPORT }}
+          if-no-files-found: warn
+
+  container-equality:
+    needs: [container-image, container-live]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Retrieve the engine reports
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: container-live-*
+          merge-multiple: true
+          path: reports
+      - name: Require the same image and byte-identical PDFs across engines
+        env:
+          IMAGE_DIGEST: ${{ needs.container-image.outputs.digest }}
+        run: |
+          python3 - reports docker podman <<'EOF'
+          import json, os, pathlib, sys
+          directory, engines = pathlib.Path(sys.argv[1]), sys.argv[2:]
+          reports = {}
+          for engine in engines:
+              path = directory / f"container-live-{engine}.json"
+              if not path.is_file():
+                  sys.exit(f"missing report: {path}")
+              reports[engine] = json.loads(path.read_text(encoding="utf-8"))
+          failed = False
+          for key in ("image_digest", "pdf_sha256", "bundle_pdf_sha256"):
+              values = {engine: report.get(key) for engine, report in reports.items()}
+              same = None not in values.values() and len(set(values.values())) == 1
+              print(("same     " if same else "DIFFERENT"), key, values)
+              failed |= not same
+          if reports[engines[0]].get("image_digest") != os.environ["IMAGE_DIGEST"]:
+              print("the reports do not name the built image", os.environ["IMAGE_DIGEST"])
+              failed = True
+          sys.exit(1 if failed else 0)
+          EOF

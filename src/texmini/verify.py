@@ -318,13 +318,18 @@ def container_verify_argv(
     bundle: str | None,
     lock,
     detect_engine=None,
+    staging=None,
 ) -> list[str]:
-    """The engine argv that rebuilds a container receipt in its own image."""
+    """The engine argv that rebuilds a container receipt in its own image.
+
+    ``staging`` (a ``container.StagingArea``) must outlive the run when the
+    engine stages file mounts (Apple ``container`` with a bundle tarball).
+    """
     from .container import (
-        build_container_argv,
         detect_container_engine,
         host_user_ids,
         plan_container_run,
+        prepare_container_command,
         resolve_container_image,
         selinux_enforcing,
     )
@@ -356,25 +361,23 @@ def container_verify_argv(
         run_git=lambda _directory: os.fspath(stage_root),
     )
     engine = (detect_engine or detect_container_engine)()
-    return build_container_argv(engine, plan, host_ids=host_user_ids(), selinux=selinux_enforcing())
+    return prepare_container_command(
+        engine, plan, host_ids=host_user_ids(), selinux=selinux_enforcing(), staging=staging
+    )
 
 
 def _run_engine(argv: list[str]) -> int:
-    """Run the container with its output on stderr (stdout may carry JSON)."""
+    """Run the container with its output on stderr (stdout may carry JSON).
+
+    Signals are handled as for ``--container`` builds (``container.run_engine``).
+    """
+    from .container import run_engine
+
     try:
         stdout = sys.stderr.fileno()
     except (AttributeError, OSError, ValueError):
         stdout = subprocess.DEVNULL
-    process = subprocess.Popen(argv, stdout=stdout)
-    try:
-        return process.wait()
-    except KeyboardInterrupt:
-        try:
-            process.wait(timeout=30)
-        except (KeyboardInterrupt, subprocess.TimeoutExpired):
-            process.terminate()
-            process.wait()
-        raise
+    return run_engine(argv, stdout=stdout)
 
 
 def _display(path: Path) -> str:
@@ -578,7 +581,21 @@ def _rebuild_in_container(
     result, receipt, stage_root, cwd, document, staged_receipt, *, offline, bundle,
     lock_path, run_engine, detect_engine,
 ):
-    from .container import ContainerError
+    from .container import StagingArea
+
+    with StagingArea() as staging:
+        return _rebuild_in_container_staged(
+            result, receipt, stage_root, cwd, document, staged_receipt, offline=offline,
+            bundle=bundle, lock_path=lock_path, run_engine=run_engine,
+            detect_engine=detect_engine, staging=staging,
+        )
+
+
+def _rebuild_in_container_staged(
+    result, receipt, stage_root, cwd, document, staged_receipt, *, offline, bundle,
+    lock_path, run_engine, detect_engine, staging,
+):
+    from .container import EXIT_CONTAINER_PLATFORM, ContainerError
     from .lockfile import load_lockfile
 
     image = (receipt.container_map or {}).get("image")
@@ -586,7 +603,7 @@ def _rebuild_in_container(
         argv = container_verify_argv(
             receipt, stage_root, cwd, document, staged_receipt,
             offline=offline, bundle=bundle, lock=load_lockfile(lock_path),
-            detect_engine=detect_engine,
+            detect_engine=detect_engine, staging=staging,
         )
     except ContainerError as error:
         if error.kind == FailureKind.CONTAINER_UNAVAILABLE:
@@ -603,6 +620,19 @@ def _rebuild_in_container(
         _fail(result, "rebuild", "rebuild_failed", f"Not verified: {error}")
         return None
     returncode = run_engine(argv)
+    if returncode == EXIT_CONTAINER_PLATFORM:
+        # A failed rebuild, never inconclusive: an older image or anything else
+        # can also exit 78, and the host cannot tell them apart.
+        _fail(
+            result, "rebuild", "rebuild_failed",
+            f"Not verified: the rebuild in container {image} failed with exit "
+            f"{EXIT_CONTAINER_PLATFORM}, the status texMini's in-image platform check uses "
+            f"when the container does not run {(receipt.container_map or {}).get('platform')}, "
+            "the platform the receipt records (see the message above). Use an engine that "
+            "honours --platform.",
+            f"exit {EXIT_CONTAINER_PLATFORM} (platform refusal status)",
+        )
+        return None
     if returncode != 0 or not staged_receipt.is_file():
         _fail(
             result, "rebuild", "rebuild_failed",
