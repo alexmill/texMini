@@ -1251,6 +1251,10 @@ class HardeningTest(unittest.TestCase):
         ("bin/universal-darwin/alias", "symlink", "tool"),
     ]
 
+    # A POSIX simulation of Windows 8.3 short-name aliasing. On Windows itself the
+    # runner's temp directory already has that aliasing, and
+    # test_safe_internal_links_are_kept exercises the real behaviour.
+    @unittest.skipIf(os.name == "nt", "simulates Windows path aliasing on POSIX")
     def test_safe_internal_links_are_kept_under_windows_realpath(self) -> None:
         # Windows CI regression. The runner's temp dir is spelled with an 8.3
         # short name (C:\Users\RUNNER~1\...). ntpath.realpath canonicalises an
