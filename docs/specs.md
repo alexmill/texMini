@@ -11,7 +11,7 @@ Lives beside the root `.tex` file. Pins the exact TeX Live snapshot, engine, she
 ```json
 {
   "schema_version": 1,
-  "texmini_version": "0.8.0",
+  "texmini_version": "0.8.1",
   "snapshot_id": "tl-2026.08",
   "repository": "https://tmnet.alexmiller.phd/snapshots/tl-2026.08/tlnet",
   "tlpdb_sha256": "<64-hex or null>",
@@ -57,7 +57,7 @@ Deterministic canonical JSON (`sort_keys=True`, `ensure_ascii=False`) binding pr
   "shell_escape": false,
   "snapshot_id": "tl-2026.08",
   "source_date_epoch": "1767225600",
-  "texmini_version": "0.8.0",
+  "texmini_version": "0.8.1",
   "tlpdb_sha256": "<64-hex or null>",
   "view_key": "<64-hex or null>"
 }

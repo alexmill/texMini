@@ -59,7 +59,7 @@ For LuaLaTeX, LuaTeX derives the PDF trailer `/ID` from the absolute output path
   "shell_escape": false,
   "snapshot_id": "tl-2026.08",
   "source_date_epoch": "1767225600",
-  "texmini_version": "0.7.1",
+  "texmini_version": "0.8.1",
   "tlpdb_sha256": "fb1e2d54…",
   "view_key": "…"
 }
@@ -128,9 +128,9 @@ Shell escape follows the lock. Without `shell_escape: true` in `texmini.lock`, `
 
 A receipt's `container` and the lock's `container_image` are stamped only when texMini runs on Linux, `TEXMINI_IN_CONTAINER=1` is set, and the root-owned marker `/etc/texmini/container-image` that texMini's Dockerfile bakes into the image exists. A receipt that pairs a `container` with a non-Linux platform is invalid. This guards against an accidental claim, such as an exported variable on a laptop; it is tamper-evidence, not proof. The proof is `texmini verify` rebuilding in the recorded image.
 
-## The tracked-ledger model
+## Integrating with an analysis pipeline (example)
 
-[`examples/reproducible-paper`](../examples/reproducible-paper) is the reference layout:
+[`examples/reproducible-paper`](../examples/reproducible-paper) is an optional integration example showing how texMini's narrow waist (LaTeX lockfile, receipt, and PDF verification) composes with an external Python analysis script and hashed result ledger:
 
 | File | Role |
 | --- | --- |

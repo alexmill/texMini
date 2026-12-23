@@ -260,34 +260,20 @@ def write_lockfile(path: Path, lock: ProjectLock) -> Path:
     return path
 
 
-_FDB_INPUT = re.compile(r'"([^"\n]+)"\s+\S+\s+\S+\s+\S+\s+"[^"\n]*"')
-
-
 def _fdb_recorded_inputs(layout: BuildLayout) -> list[str]:
     """Return rule inputs recorded by latexmk, including bibtex/makeindex inputs.
 
     The TeX recorder (.fls) does not see files read by bibliography or index
     tools; latexmk's own database records them as rule inputs.
     """
-    database = layout.aux_dir / f"{layout.jobname}.fdb_latexmk"
-    if not database.is_file():
-        return []
-    inputs: list[str] = []
-    generated = False
-    for line in database.read_text(encoding="utf-8", errors="replace").splitlines():
-        stripped = line.strip()
-        if stripped.startswith('["'):
-            generated = False
-            continue
-        if stripped.startswith("("):
-            generated = stripped == "(generated)"
-            continue
-        if generated:
-            continue
-        match = _FDB_INPUT.fullmatch(stripped)
-        if match:
-            inputs.append(match.group(1))
-    return inputs
+    from ._recorder import parse_fdb_latexmk
+
+    return [
+        name
+        for name, _ in parse_fdb_latexmk(
+            layout.aux_dir / f"{layout.jobname}.fdb_latexmk"
+        ).inputs
+    ]
 
 
 def _managed_relative_path(path: Path, base_dir: Path, managed_root: Path) -> str | None:
@@ -300,6 +286,8 @@ def _managed_relative_path(path: Path, base_dir: Path, managed_root: Path) -> st
 
 
 def _fls_managed_relative_paths(root: Path, layout: BuildLayout) -> set[str]:
+    from ._recorder import parse_fls
+
     managed_root = root.resolve()
     relative_paths: set[str] = set()
     source_dir = layout.source.parent.resolve()
@@ -307,30 +295,12 @@ def _fls_managed_relative_paths(root: Path, layout: BuildLayout) -> set[str]:
         relative = _managed_relative_path(Path(raw), source_dir, managed_root)
         if relative is not None:
             relative_paths.add(relative)
-    fls_path = layout.aux_dir / f"{layout.jobname}.fls"
-    if not fls_path.is_file():
-        return relative_paths
-    base_dir = source_dir
-    for line in fls_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("PWD "):
-            candidate_pwd = Path(line[4:].strip())
-            if candidate_pwd.is_absolute():
-                base_dir = candidate_pwd.resolve()
-            continue
-        if not line.startswith("INPUT "):
-            continue
-        raw = line[6:].strip()
-        if not raw:
-            continue
-        path = Path(raw)
-        if not path.is_absolute():
-            path = base_dir / path
-        try:
-            resolved = path.resolve()
-            rel = resolved.relative_to(managed_root).as_posix()
-        except (OSError, ValueError):
-            continue
-        relative_paths.add(rel)
+    fls = parse_fls(layout.aux_dir / f"{layout.jobname}.fls")
+    base_dir = Path(fls.pwd).resolve() if fls.pwd else source_dir
+    for raw in fls.inputs:
+        relative = _managed_relative_path(Path(raw), base_dir, managed_root)
+        if relative is not None:
+            relative_paths.add(relative)
     xdv_path = layout.aux_dir / f"{layout.jobname}.xdv"
     if xdv_path.is_file():
         from .fonts import xdv_native_font_paths

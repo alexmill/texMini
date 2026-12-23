@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Sequence
 
+from ._recorder import parse_fdb_latexmk, parse_fls, sha256_file
 from .model import BuildLayout, ProjectLock, TexMiniError
 
 RECEIPT_SCHEMA_VERSION = 1
@@ -36,11 +37,6 @@ _EPOCH = re.compile(r"[0-9]{1,12}")
 PLATFORM_KEYS = frozenset(
     {"darwin", "linux-x86_64", "linux-arm64", "linuxmusl-x86_64", "windows-x86_64"}
 )
-_FDB_RULE = re.compile(r'^\["([^"\n]*)"\]')
-_FDB_INPUT = re.compile(r'^"([^"\n]+)"\s+\S+\s+\S+\s+\S+\s+"([^"\n]*)"$')
-_FDB_NAME = re.compile(r'^"([^"\n]+)"$')
-# fdb_latexmk sections whose entries the build itself writes.
-_FDB_GENERATED_SECTIONS = {"(generated)", "(rewritten before read)"}
 LATEXMKRC_NAMES = (".latexmkrc", "latexmkrc")
 
 
@@ -102,14 +98,6 @@ class Receipt:
 
 # ---------------------------------------------------------------------------
 # Paths
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def default_receipt_path(tex_file: str | Path, jobname: str | None = None) -> Path:
@@ -188,54 +176,26 @@ def read_recorded_files(layout: BuildLayout) -> RecordedFiles:
     non-empty from-rule field: ``.aux``, ``.toc``, ``.bbl`` when bibtex ran).
     """
     source_dir = os.path.abspath(os.fspath(layout.source.parent))
-    fls_path = layout.aux_dir / f"{layout.jobname}.fls"
-    fdb_path = layout.aux_dir / f"{layout.jobname}.fdb_latexmk"
-    lines = (
-        fls_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        if fls_path.is_file()
-        else []
-    )
-    base = next(
-        (line[4:].strip() for line in lines if line.startswith("PWD ") and os.path.isabs(line[4:].strip())),
-        os.path.realpath(source_dir),
-    )
+    fls = parse_fls(layout.aux_dir / f"{layout.jobname}.fls")
+    fdb = parse_fdb_latexmk(layout.aux_dir / f"{layout.jobname}.fdb_latexmk")
+    base = fls.pwd or os.path.realpath(source_dir)
     recorded = RecordedFiles(base=os.path.normpath(base))
 
     def absolute(name: str) -> str:
         return os.path.normpath(os.path.join(recorded.base, name))
 
-    for line in lines:
-        kind, separator, name = line.partition(" ")
-        name = name.strip()
-        if not separator or not name:
-            continue
-        if kind == "INPUT":
-            recorded.inputs.append(absolute(name))
-        elif kind == "OUTPUT":
-            recorded.generated.add(absolute(name))
-
-    if fdb_path.is_file():
-        section: str | None = None
-        for line in fdb_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            stripped = line.strip()
-            if _FDB_RULE.match(stripped):
-                section = None
-                continue
-            if stripped.startswith("("):
-                section = stripped
-                continue
-            if section in _FDB_GENERATED_SECTIONS:
-                match = _FDB_NAME.fullmatch(stripped)
-                if match:
-                    recorded.generated.add(absolute(match.group(1)))
-                continue
-            match = _FDB_INPUT.fullmatch(stripped)
-            if match:
-                path = absolute(match.group(1))
-                if match.group(2):
-                    recorded.generated.add(path)
-                else:
-                    recorded.inputs.append(path)
+    for name in fls.inputs:
+        recorded.inputs.append(absolute(name))
+    for name in fls.outputs:
+        recorded.generated.add(absolute(name))
+    for name in fdb.generated:
+        recorded.generated.add(absolute(name))
+    for name, from_rule in fdb.inputs:
+        path = absolute(name)
+        if from_rule:
+            recorded.generated.add(path)
+        else:
+            recorded.inputs.append(path)
     xdv_path = layout.aux_dir / f"{layout.jobname}.xdv"
     if xdv_path.is_file():
         from .fonts import xdv_native_font_paths

@@ -6,6 +6,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Iterable
 
+from ._recorder import parse_fls
 from .project import strip_tex_comments
 
 SYSTEM_FONT_EXTENSIONS = frozenset(
@@ -144,25 +145,14 @@ def detect_system_font_leaks(
 
     leaked: set[str] = set()
 
-    base_dir = recorder_path.parent.resolve()
-    if recorder_path.is_file():
-        recorded = recorder_path.read_text(
-            encoding="utf-8", errors="replace"
-        ).splitlines()
-        for line in recorded:
-            if line.startswith("PWD "):
-                pwd = Path(line[4:].strip())
-                if pwd.is_absolute():
-                    base_dir = pwd.resolve()
-                continue
-            if not line.startswith("INPUT "):
-                continue
-            raw = line[6:].strip()
-            if not raw or Path(raw).suffix.lower() not in SYSTEM_FONT_EXTENSIONS:
-                continue
-            candidate = _normalize_candidate_path(raw, base_dir)
-            if not _is_within_allowed_roots(candidate, allowed):
-                leaked.add(os.fspath(candidate))
+    fls = parse_fls(recorder_path)
+    base_dir = Path(fls.pwd).resolve() if fls.pwd else recorder_path.parent.resolve()
+    for raw in fls.inputs:
+        if Path(raw).suffix.lower() not in SYSTEM_FONT_EXTENSIONS:
+            continue
+        candidate = _normalize_candidate_path(raw, base_dir)
+        if not _is_within_allowed_roots(candidate, allowed):
+            leaked.add(os.fspath(candidate))
 
     xdv_path = recorder_path.with_suffix(".xdv")
     if xdv_path.is_file():
@@ -205,14 +195,11 @@ def scalable_font_candidates(
         if re.search(r"\\pdfmap(?:file|line)\b", source):
             return []
 
-    recorded = recorder_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    directories = [Path(line[4:]) for line in recorded if line.startswith("PWD ")]
-    if not directories:
+    fls = parse_fls(recorder_path)
+    if not fls.pwd:
         return []
-    inputs = {
-        (directories[0] / line[6:]).resolve()
-        for line in recorded if line.startswith("INPUT ")
-    }
+    pwd = Path(fls.pwd)
+    inputs = {(pwd / raw).resolve() for raw in fls.inputs}
     maps = [path for path in inputs if path.suffix == ".map"]
     managed_root = root.resolve()
     if not maps or any(not path.is_relative_to(managed_root) for path in maps):

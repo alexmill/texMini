@@ -257,44 +257,18 @@ def _recorded_artifact_path(layout: BuildLayout, name: str) -> Path:
 
 
 def _recorded_build_files(layout: BuildLayout) -> tuple[set[Path], set[Path]]:
-    inputs: set[Path] = set()
-    outputs: set[Path] = set()
-    fls_path = layout.aux_dir / f"{layout.jobname}.fls"
-    if fls_path.is_file():
-        for line in fls_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            kind, separator, name = line.partition(" ")
-            if not separator or kind not in {"INPUT", "OUTPUT"}:
-                continue
-            destination = inputs if kind == "INPUT" else outputs
-            destination.add(_recorded_artifact_path(layout, name))
+    from ._recorder import parse_fdb_latexmk, parse_fls
 
-    database_path = layout.aux_dir / f"{layout.jobname}.fdb_latexmk"
-    if database_path.is_file():
-        generated_section = False
-        for line in database_path.read_text(
-            encoding="utf-8", errors="replace"
-        ).splitlines():
-            stripped = line.strip()
-            if stripped.startswith('["'):
-                generated_section = False
-                continue
-            if stripped == "(generated)":
-                generated_section = True
-                continue
-            if stripped.startswith("("):
-                generated_section = False
-                continue
-            if generated_section:
-                match = re.fullmatch(r'"([^"\n]+)"', stripped)
-                if match:
-                    outputs.add(_recorded_artifact_path(layout, match.group(1)))
-                continue
-            match = re.fullmatch(
-                r'"([^"\n]+)"\s+\S+\s+\S+\s+\S+\s+"[^"\n]*"',
-                stripped,
-            )
-            if match:
-                inputs.add(_recorded_artifact_path(layout, match.group(1)))
+    fls = parse_fls(layout.aux_dir / f"{layout.jobname}.fls")
+    fdb = parse_fdb_latexmk(layout.aux_dir / f"{layout.jobname}.fdb_latexmk")
+    inputs = {
+        *(_recorded_artifact_path(layout, name) for name in fls.inputs),
+        *(_recorded_artifact_path(layout, name) for name, _ in fdb.inputs),
+    }
+    outputs = {
+        *(_recorded_artifact_path(layout, name) for name in fls.outputs),
+        *(_recorded_artifact_path(layout, name) for name in fdb.generated),
+    }
     return inputs, outputs
 
 
@@ -1728,7 +1702,7 @@ COMPILE_JSON_SCHEMA_VERSION = 1
 def _optional_sha256(path: Path) -> str | None:
     if not path.is_file():
         return None
-    from .receipt import sha256_file
+    from ._recorder import sha256_file
 
     try:
         return sha256_file(path)

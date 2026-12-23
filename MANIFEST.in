@@ -3,8 +3,10 @@ recursive-include docs *.md
 recursive-include tests *.bib *.bst *.cls *.py *.sty *.tex
 include PYPI.md
 include skills/texmini/SKILL.md
+include scripts/render_homebrew_formula.py
 include scripts/sync_tlnet_snapshot.py
 include scripts/update_font_resources.py
+include packaging/homebrew/texmini.rb
 include tests/fixtures/multifile/latexmkrc
 prune benchmarks/results
 prune tests/corpus

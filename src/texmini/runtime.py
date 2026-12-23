@@ -72,10 +72,17 @@ _TEXLIVE_ARCH_SUFFIXES = frozenset(
     }
 )
 _verified_tlpdbs: set[tuple[str, str, str]] = set()
+_verified_tlpdb_files: dict[tuple[str, str, str], Path] = {}
+_tlpdb_basename_indexes: dict[int, dict[str, list[tuple[str, str]]]] = {}
 
 
 def clear_verified_tlpdb_cache() -> None:
     _verified_tlpdbs.clear()
+    _verified_tlpdb_files.clear()
+    _tlpdb_basename_indexes.clear()
+    view_module = sys.modules.get("texmini.view")
+    if view_module is not None and hasattr(view_module, "clear_snapshot_tlpdb_cache"):
+        view_module.clear_snapshot_tlpdb_cache()
 
 
 def download(
@@ -1141,6 +1148,24 @@ def _tlmgr_command(root: Path) -> list[str]:
     return [managed_tool(root, "tlmgr")]
 
 
+def _persist_verified_tlpdb(
+    source: Path, expected_sha256: str, tlpdb_path: str
+) -> Path | None:
+    try:
+        from .view import runtime_state_dir
+
+        state_dir = runtime_state_dir(tinytex_root())
+        cache = state_dir / "tlpdb" / f"{expected_sha256}-{Path(tlpdb_path).name}"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        if not cache.is_file():
+            staging = cache.with_name(f".{cache.name}.{os.getpid()}.tmp")
+            shutil.copyfile(source, staging)
+            os.replace(staging, cache)
+        return cache
+    except OSError:
+        return None
+
+
 def verify_repository_tlpdb(
     repository: str,
     expected_sha256: str | None,
@@ -1176,10 +1201,86 @@ def verify_repository_tlpdb(
                         f"(expected SHA-256 {expected_sha256})."
                     ) from error
                 raise
+            persisted = _persist_verified_tlpdb(destination, expected_sha256, tlpdb_path)
     _verified_tlpdbs.add(cache_key)
+    if persisted is not None:
+        _verified_tlpdb_files[cache_key] = persisted
     if reporter is not None and reporter.verbose:
         reporter.status(f"Verified pinned TeX Live database ({tlpdb_path}).")
     return True
+
+
+def _tlpdb_basename_index(packages: Mapping[str, object]) -> dict[str, list[tuple[str, str]]]:
+    key = id(packages)
+    cached = _tlpdb_basename_indexes.get(key)
+    if cached is not None:
+        return cached
+    index: dict[str, list[tuple[str, str]]] = {}
+    for name, package in packages.items():
+        if name.startswith("00texlive"):
+            continue
+        portable = _portable_package_name(name)
+        for rel_path in package.files:
+            normalized = rel_path.replace("\\", "/")
+            if not _is_runtime_texmf_path(normalized):
+                continue
+            basename = normalized.rsplit("/", 1)[-1]
+            index.setdefault(basename, []).append((portable, normalized))
+    if len(_tlpdb_basename_indexes) >= 4:
+        _tlpdb_basename_indexes.clear()
+    _tlpdb_basename_indexes[key] = index
+    return index
+
+
+def _resolve_packages_from_snapshot_tlpdb(
+    root: Path,
+    file_names: list[str],
+    repository: str,
+    tlpdb_sha256: str,
+    tlpdb_path: str,
+    reporter: Reporter | None = None,
+) -> dict[str, str] | None:
+    from .view import load_snapshot_tlpdb, runtime_state_dir
+
+    cache_key = (repository.rstrip("/"), tlpdb_path, tlpdb_sha256)
+    candidate_state_dirs: list[Path] = [runtime_state_dir(root)]
+    verified_file = _verified_tlpdb_files.get(cache_key)
+    if verified_file is not None:
+        candidate_state_dirs.append(verified_file.parent.parent)
+
+    packages = None
+    seen_dirs: set[Path] = set()
+    for state_dir in candidate_state_dirs:
+        resolved_dir = Path(os.path.abspath(state_dir))
+        if resolved_dir in seen_dirs:
+            continue
+        seen_dirs.add(resolved_dir)
+        packages = load_snapshot_tlpdb(
+            state_dir,
+            repository,
+            tlpdb_sha256,
+            tlpdb_path,
+            reporter,
+            allow_download=False,
+        )
+        if packages is not None:
+            break
+    if packages is None:
+        return None
+
+    index = _tlpdb_basename_index(packages)
+    resolved: dict[str, str] = {}
+    for file_name in file_names:
+        normalized = file_name.replace("\\", "/").lstrip("/")
+        basename = normalized.rsplit("/", 1)[-1]
+        providers = {
+            package
+            for package, rel in index.get(basename, ())
+            if rel.endswith(f"/{normalized}")
+        }
+        if len(providers) == 1:
+            resolved[file_name] = next(iter(providers))
+    return resolved
 
 
 def _resolve_tlmgr_repository_context(
@@ -1241,32 +1342,48 @@ def resolve_tinytex_packages(
         repo, repo_args, repo_env = _resolve_tlmgr_repository_context(
             repository, tlpdb_sha256, tlpdb_path, reporter=reporter
         )
-        tlmgr_env = {**env, **repo_env}
-        for chunk in _tlmgr_search_chunks(uncached):
-            result = run_command(
-                [
-                    *_tlmgr_command(root),
-                    "--repository",
-                    repo,
-                    *repo_args,
-                    "search",
-                    "--global",
-                    "--file",
-                    _tlmgr_search_pattern(chunk),
-                ],
+        searched: dict[str, str] | None = None
+        if "TEXMINI_EXPECTED_TLPDB_SHA256" in repo_env:
+            searched = _resolve_packages_from_snapshot_tlpdb(
+                root,
+                uncached,
+                repo,
+                repo_env["TEXMINI_EXPECTED_TLPDB_SHA256"],
+                repo_env["TEXMINI_EXPECTED_TLPDB_PATH"],
                 reporter=reporter,
-                env=tlmgr_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                check=False,
             )
-            _report_tlmgr_failure(result, reporter)
-            searched = _packages_for_searched_files(chunk, result.stdout)
+        if searched is not None:
             for missing_file, package in searched.items():
                 package_map[missing_file] = package
                 resolved[missing_file] = package
                 updated = True
+        else:
+            tlmgr_env = {**env, **repo_env}
+            for chunk in _tlmgr_search_chunks(uncached):
+                result = run_command(
+                    [
+                        *_tlmgr_command(root),
+                        "--repository",
+                        repo,
+                        *repo_args,
+                        "search",
+                        "--global",
+                        "--file",
+                        _tlmgr_search_pattern(chunk),
+                    ],
+                    reporter=reporter,
+                    env=tlmgr_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    check=False,
+                )
+                _report_tlmgr_failure(result, reporter)
+                searched = _packages_for_searched_files(chunk, result.stdout)
+                for missing_file, package in searched.items():
+                    package_map[missing_file] = package
+                    resolved[missing_file] = package
+                    updated = True
 
     if updated:
         save_package_map(cache_path, package_map)
@@ -1341,54 +1458,24 @@ def _portable_package_name(name: str, arch: str | None = None) -> str:
 
 def parse_local_tlpdb(root: Path) -> tuple[dict[str, int], dict[str, str]]:
     """Parse local tlpkg/texlive.tlpdb into (package_revisions, relpath_to_package)."""
+    from .view import parse_tlpdb
+
     tlpdb_path = root / "tlpkg" / "texlive.tlpdb"
     if not tlpdb_path.is_file():
         return {}, {}
 
     revisions: dict[str, int] = {}
     file_to_package: dict[str, str] = {}
-    current_name: str | None = None
-    current_arch: str | None = None
-    current_section: str | None = None
-
-    with tlpdb_path.open("r", encoding="utf-8", errors="replace") as handle:
-        for raw_line in handle:
-            line = raw_line.rstrip("\r\n")
-            if not line:
-                current_name = None
-                current_arch = None
-                current_section = None
-                continue
-            if line.startswith(" "):
-                if current_name and current_section in {"runfiles", "binfiles"}:
-                    rel_path = line.strip().replace("\\", "/")
-                    if rel_path and not current_name.startswith("00texlive"):
-                        portable = _portable_package_name(current_name, current_arch)
-                        file_to_package[rel_path] = portable
-                continue
-            current_section = None
-            if line.startswith("name "):
-                current_name = line[5:].strip()
-                current_arch = None
-            elif line.startswith("revision ") and current_name:
-                if current_name.startswith("00texlive"):
-                    continue
-                try:
-                    revision = int(line[9:].strip())
-                except ValueError:
-                    continue
-                portable = _portable_package_name(current_name)
-                if portable == current_name:
-                    revisions[current_name] = revision
-                elif portable not in revisions:
-                    revisions[portable] = revision
-            elif line.startswith("runfiles"):
-                current_section = "runfiles"
-            elif line.startswith("binfiles"):
-                current_section = "binfiles"
-                arch_match = re.search(r"\barch=([^\s]+)", line)
-                current_arch = arch_match.group(1) if arch_match else None
-
+    packages = parse_tlpdb(tlpdb_path.read_text(encoding="utf-8", errors="replace"))
+    for name, package in packages.items():
+        if name.startswith("00texlive"):
+            continue
+        portable = _portable_package_name(name)
+        if package.revision is not None:
+            if portable == name or portable not in revisions:
+                revisions[portable] = package.revision
+        for rel_path in package.files:
+            file_to_package[rel_path.replace("\\", "/")] = portable
     return revisions, file_to_package
 
 

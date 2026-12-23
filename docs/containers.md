@@ -22,8 +22,8 @@ texmini --locked --reproducible --container paper.tex
 A wheel cannot contain its own image's digest, so the release workflow publishes it next to the wheel. From 0.7.1 on, after the multi-architecture `ghcr.io/alexmill/texmini` image (linux/amd64 and linux/arm64) is pushed, the release workflow writes its index digest as one line, `ghcr.io/alexmill/texmini@sha256:<digest>`, to `texmini-image.txt`. It attaches that file to the GitHub Release alongside the distributions and repeats the reference at the top of the release notes. A release is not published without it. To pin the image for the texMini version you use:
 
 ```bash
-gh release download v0.7.1 --repo alexmill/texMini --pattern texmini-image.txt
-# or: curl -fsSLO https://github.com/alexmill/texMini/releases/download/v0.7.1/texmini-image.txt
+gh release download v0.8.0 --repo alexmill/texMini --pattern texmini-image.txt
+# or: curl -fsSLO https://github.com/alexmill/texMini/releases/download/v0.8.0/texmini-image.txt
 texmini --lock --container --container-image "$(cat texmini-image.txt)" paper.tex
 ```
 

@@ -874,17 +874,23 @@ def create_bundle(
         add(BUNDLE_LOCK, lock_copy, "lock")
         add(TLNET_PREFIX + lock.tlpdb_path, tlpdb_cache, "tlpdb")
         if required:
+            from .view import fetch_in_parallel
+
+            ordered_names = sorted(required)
             reporter.status(
-                f"Collecting {len(required)} verified package containers: "
-                f"{', '.join(sorted(required))}"
+                f"Collecting {len(ordered_names)} verified package containers: "
+                f"{', '.join(ordered_names)}"
             )
-        for name in sorted(required):
-            package = required[name]
-            path = _cached_container(state_dir, repository, package)
-            add(
-                f"{TLNET_PREFIX}archive/{name}.tar.xz", path, "container",
-                package=name, revision=package.revision,
+            fetched_paths = fetch_in_parallel(
+                [required[name] for name in ordered_names],
+                lambda pkg: _cached_container(state_dir, repository, pkg),
             )
+            for name, path in zip(ordered_names, fetched_paths):
+                package = required[name]
+                add(
+                    f"{TLNET_PREFIX}archive/{name}.tar.xz", path, "container",
+                    package=name, revision=package.revision,
+                )
         if include_runtime:
             for key in selected:
                 path = assets.get(key) or _cached_asset(state_dir, manifest, key, reporter)

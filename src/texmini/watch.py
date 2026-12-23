@@ -52,14 +52,14 @@ def _stat_signature(path: Path | str) -> StatSignature | None:
 
 
 def _fls_input_paths(layout: BuildLayout, project_root: Path) -> set[Path]:
-    fls_path = layout.aux_dir / f"{layout.jobname}.fls"
-    if not fls_path.is_file():
+    from ._recorder import parse_fls
+
+    fls = parse_fls(layout.aux_dir / f"{layout.jobname}.fls")
+    if not fls.inputs:
         return set()
     inputs: set[Path] = set()
-    for line in fls_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if not line.startswith("INPUT "):
-            continue
-        path = Path(line.removeprefix("INPUT "))
+    for raw in fls.inputs:
+        path = Path(raw)
         if not path.is_absolute():
             path = layout.source.parent / path
         path = path.resolve()

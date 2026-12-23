@@ -198,12 +198,48 @@ def _available_architectures(packages: Mapping[str, TlpdbPackage]) -> tuple[str,
 # Small file helpers
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+from ._recorder import sha256_file as _sha256_file
+
+DEFAULT_DOWNLOAD_CONCURRENCY = 6
+MAX_DOWNLOAD_CONCURRENCY = 16
+_snapshot_tlpdb_cache: dict[tuple[str, str], dict[str, TlpdbPackage]] = {}
+
+
+def clear_snapshot_tlpdb_cache() -> None:
+    _snapshot_tlpdb_cache.clear()
+
+
+def download_concurrency() -> int:
+    raw = os.environ.get("TEXMINI_DOWNLOAD_CONCURRENCY", "").strip()
+    if not raw:
+        return DEFAULT_DOWNLOAD_CONCURRENCY
+    if not raw.isdigit() or int(raw) < 1:
+        raise TexMiniError(
+            "Error: TEXMINI_DOWNLOAD_CONCURRENCY must be a positive integer."
+        )
+    return min(int(raw), MAX_DOWNLOAD_CONCURRENCY)
+
+
+def fetch_in_parallel(items: Sequence, worker, *, max_workers: int | None = None) -> list:
+    """Run ``worker`` over ``items`` using a bounded thread pool, preserving order."""
+    if not items:
+        return []
+    workers = download_concurrency() if max_workers is None else max(1, max_workers)
+    if workers <= 1 or len(items) == 1:
+        return [worker(item) for item in items]
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(workers, len(items))) as pool:
+        futures = [pool.submit(worker, item) for item in items]
+        results = []
+        try:
+            for future in futures:
+                results.append(future.result())
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+        return results
 
 
 def _entry_digest(path: Path) -> str | None:
@@ -595,7 +631,12 @@ def load_snapshot_tlpdb(
             "`texmini --lock`."
         )
     cache = state_dir / "tlpdb" / f"{tlpdb_sha256}-{PurePosixPath(tlpdb_path).name}"
-    if not cache.is_file() or _sha256_file(cache) != tlpdb_sha256:
+    cache_key = (os.path.abspath(cache), tlpdb_sha256)
+    if cache.is_file() and _sha256_file(cache) == tlpdb_sha256:
+        cached = _snapshot_tlpdb_cache.get(cache_key)
+        if cached is not None:
+            return cached
+    else:
         if not allow_download:
             return None
         cache.parent.mkdir(parents=True, exist_ok=True)
@@ -610,7 +651,9 @@ def load_snapshot_tlpdb(
             raise TexMiniError(
                 f"Error: The pinned TeX Live database {tlpdb_path} could not be decompressed."
             ) from error
-    return parse_tlpdb(data.decode("utf-8", errors="replace"))
+    parsed = parse_tlpdb(data.decode("utf-8", errors="replace"))
+    _snapshot_tlpdb_cache[cache_key] = parsed
+    return parsed
 
 
 @dataclass(frozen=True)
@@ -1093,8 +1136,15 @@ def resolve_locked_packages(
             f"Fetching {len(pending)} locked {noun} from {origin} into the "
             f"texMini package store: {', '.join(p.name for p in pending)}"
         )
-        for package in pending:
-            entries.append(ensure_store_entry(state_dir, repository, package, reporter))
+        if isinstance(repository, str):
+            fetched = fetch_in_parallel(
+                pending,
+                lambda pkg: ensure_store_entry(state_dir, repository, pkg, reporter),
+            )
+            entries.extend(fetched)
+        else:
+            for package in pending:
+                entries.append(ensure_store_entry(state_dir, repository, package, reporter))
     return LockResolution(tuple(entries), ())
 
 
