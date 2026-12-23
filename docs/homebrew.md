@@ -9,7 +9,7 @@ brew install alexmill/tap/texmini
 texmini paper.tex
 ```
 
-The checked-in template [`packaging/homebrew/texmini.rb`](../packaging/homebrew/texmini.rb) tracks the latest published PyPI sdist (`0.8.0` until `0.8.1` is published) and installs texMini plus its single pinned runtime dependency (`pygments==2.20.0`) into an isolated Homebrew-managed Python virtualenv with verified PyPI source SHA-256 digests.
+The checked-in formula [`packaging/homebrew/texmini.rb`](../packaging/homebrew/texmini.rb) tracks the latest published PyPI sdist (`0.8.1`) and installs texMini plus its single pinned runtime dependency (`pygments==2.20.0`) into an isolated Homebrew-managed Python virtualenv with verified PyPI source SHA-256 digests.
 
 ## Setting up and updating the tap (2 steps)
 

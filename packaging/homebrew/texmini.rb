@@ -3,8 +3,8 @@ class Texmini < Formula
 
   desc "Real TeX Live without distribution management for humans and AI agents"
   homepage "https://github.com/alexmill/texMini"
-  url "https://files.pythonhosted.org/packages/source/t/texmini/texmini-0.8.0.tar.gz"
-  sha256 "a704168dc723ef597ab3c62413b776c3b8b991eddcb0c57d81151fc738ab7e77"
+  url "https://files.pythonhosted.org/packages/source/t/texmini/texmini-0.8.1.tar.gz"
+  sha256 "ef9b7f40682ad008bac88d0e054b8a602978ff1bf9c276e84fe8d7d7ed9f7bf8"
   license "MIT"
 
   depends_on "python@3.12"
