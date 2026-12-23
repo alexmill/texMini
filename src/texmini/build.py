@@ -1020,51 +1020,55 @@ def _run_build_in_runtime(
         except OfflineError as error:
             return _early_outcome(request, FailureKind.DISABLED, error)
     try:
-        if source is not None:
-            install_tinytex_runtime(root, reporter, source=source, manifest=manifest)
-        elif manifest is not default_manifest:
-            install_tinytex_runtime(root, reporter, manifest=manifest)
-        else:
-            install_tinytex_runtime(root, reporter)
-    except IntegrityError as error:
-        if lock is None:
-            raise
-        return _early_outcome(request, FailureKind.INTEGRITY, error)
-    except OfflineError as error:
-        if lock is None:
-            raise
-        return _early_outcome(request, FailureKind.DISABLED, error)
-    extra_managed_roots: tuple[Path, ...] = ()
-    if lock is not None:
-        locked_request = BuildRequest(
-            engine,
-            request.auto_install,
-            request.tex_file,
-            request.latexmk_args,
-            request.started_at,
-            lock=request.lock,
-            locked=request.locked,
-            reproducible=request.reproducible,
-            shell_escape=effective_shell_escape,
-            explicit_engine=request.explicit_engine,
-        )
         try:
-            prepared = _prepare_locked_view(
-                root, lock, locked_request, engine, manifest, reporter, source=source
-            )
+            if source is not None:
+                install_tinytex_runtime(root, reporter, source=source, manifest=manifest)
+            elif manifest is not default_manifest:
+                install_tinytex_runtime(root, reporter, manifest=manifest)
+            else:
+                install_tinytex_runtime(root, reporter)
         except IntegrityError as error:
+            if lock is None:
+                raise
             return _early_outcome(request, FailureKind.INTEGRITY, error)
         except OfflineError as error:
+            if lock is None:
+                raise
             return _early_outcome(request, FailureKind.DISABLED, error)
-        if isinstance(prepared, BuildOutcome):
-            return prepared
-        views.append(prepared)
-        # From here on the locked build sees only its isolated view.
-        root = prepared.path
-        extra_managed_roots = prepared.source_roots
-        env = view_env(root)
-    else:
-        env = tinytex_env(root)
+        extra_managed_roots: tuple[Path, ...] = ()
+        if lock is not None:
+            locked_request = BuildRequest(
+                engine,
+                request.auto_install,
+                request.tex_file,
+                request.latexmk_args,
+                request.started_at,
+                lock=request.lock,
+                locked=request.locked,
+                reproducible=request.reproducible,
+                shell_escape=effective_shell_escape,
+                explicit_engine=request.explicit_engine,
+            )
+            try:
+                prepared = _prepare_locked_view(
+                    root, lock, locked_request, engine, manifest, reporter, source=source
+                )
+            except IntegrityError as error:
+                return _early_outcome(request, FailureKind.INTEGRITY, error)
+            except OfflineError as error:
+                return _early_outcome(request, FailureKind.DISABLED, error)
+            if isinstance(prepared, BuildOutcome):
+                return prepared
+            views.append(prepared)
+            # From here on the locked build sees only its isolated view.
+            root = prepared.path
+            extra_managed_roots = prepared.source_roots
+            env = view_env(root)
+        else:
+            env = tinytex_env(root)
+    finally:
+        if source is not None:
+            source.close()
     if request.reproducible:
         ignored = shell_escape_variables(os.environ)
         if ignored:
