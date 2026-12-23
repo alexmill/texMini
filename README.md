@@ -114,7 +114,7 @@ Containers are an opt-in escalation for cross-OS and cross-CPU byte-identity, ne
 
 ```bash
 # Once: pin the release image digest in texmini.lock (attached to every GitHub Release)
-gh release download v0.8.1 --repo alexmill/texMini --pattern texmini-image.txt
+gh release download v0.8.2 --repo alexmill/texMini --pattern texmini-image.txt
 texmini --lock --container --container-image "$(cat texmini-image.txt)" paper.tex
 
 # Every subsequent build or verification, on any OS:
