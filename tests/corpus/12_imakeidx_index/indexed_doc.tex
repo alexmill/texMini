@@ -1,0 +1,21 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{imakeidx}
+\usepackage{hyperref}
+
+\makeindex[name=concepts,title=Concept Index]
+\makeindex[name=authors,title=Author Index]
+
+\title{Multi-Index Compilation with imakeidx}
+\author{Donald Knuth}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\section{Typography and Indexing}
+Digital typography\index[concepts]{typography!digital} relies on deterministic line breaking\index[concepts]{line breaking} and hyphenation\index[concepts]{typography!hyphenation}. Pioneers such as Knuth\index[authors]{Knuth, Donald} and Lamport\index[authors]{Lamport, Leslie} shaped modern scientific publishing\index[concepts]{publishing!scientific}.
+
+\printindex[concepts]
+\printindex[authors]
+\end{document}

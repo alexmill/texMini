@@ -426,13 +426,14 @@ def detect_tex_file(
         latexmk_args.append(detected)
         return detected
 
-    print("Error: No .tex file specified and unable to auto-detect.")
     if not tex_files:
-        print("No .tex files found in current directory.")
+        detail = "No .tex files found in current directory."
     else:
-        print(f"Multiple .tex files found: {' '.join(tex_files)}")
-        print("Please specify which file to compile.")
-    raise SystemExit(1)
+        detail = (
+            f"Multiple .tex files found: {' '.join(tex_files)}. "
+            "Please specify which file to compile."
+        )
+    raise TexMiniError(f"Error: No .tex file specified and unable to auto-detect. {detail}")
 
 
 def source_engine_directive(tex_file: str) -> str | None:
@@ -614,6 +615,23 @@ def babel_language_candidates(log_path: Path) -> list[str]:
         f"{name}.ldf"
         for name in dict.fromkeys(re.findall(
             r"Package babel Error:\s+Unknown option ['`]([A-Za-z][A-Za-z0-9-]*)'",
+            source,
+        ))
+    ]
+
+
+def utf8_encoding_candidates(log_path: Path) -> list[str]:
+    """Return missing LaTeX UTF-8 encoding map files (``<enc>enc.dfu``) after a Unicode error."""
+    try:
+        source = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    if "not set up for use with LaTeX" not in source:
+        return []
+    return [
+        f"{enc.lower()}enc.dfu"
+        for enc in dict.fromkeys(re.findall(
+            r"\.\.\.\s*no UTF-8 mapping file for font encoding ([A-Za-z0-9]+)\b",
             source,
         ))
     ]

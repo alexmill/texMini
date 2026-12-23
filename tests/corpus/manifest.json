@@ -1,0 +1,158 @@
+{
+  "schema_version": 1,
+  "description": "Real-world LaTeX stress-test corpus for end-to-end texMini verification.",
+  "cases": [
+    {
+      "id": "01_ieee_twocol",
+      "document": "paper.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "Two-column IEEEtran engineering manuscript with math, booktabs, subcaptions, and IEEEtran BibTeX"
+    },
+    {
+      "id": "02_neurips_ml",
+      "document": "paper.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "NeurIPS/ICML-style ML paper with local style, algorithm/algpseudocode, cleveref, booktabs, and natbib"
+    },
+    {
+      "id": "03_econ_manuscript",
+      "document": "manuscript.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "Economics/Management Science double-spaced manuscript with external tables, threeparttable, dcolumn, landscape table, TikZ figure, and apalike"
+    },
+    {
+      "id": "04_arxiv_math",
+      "document": "arxiv_math.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "arXiv math-heavy paper with amsart, mathtools, thmtools, bm, tikz-cd commutative diagrams, enumitem, and cleveref"
+    },
+    {
+      "id": "05_thesis_multichapter",
+      "document": "thesis.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "Multi-chapter thesis using \\include, \\input, subfiles, local thesis.sty, TOC/LOF/LOT, and cross-chapter references"
+    },
+    {
+      "id": "06_biblatex_biber",
+      "document": "paper.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "BibLaTeX + Biber with authoryear-comp style, csquotes, and hyperref"
+    },
+    {
+      "id": "07_natbib_bibtex",
+      "document": "paper.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "natbib + BibTeX with unsrtnat and multiple citation forms"
+    },
+    {
+      "id": "08_tikz_pgfplots",
+      "document": "figures.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "TikZ diagrams and PGFPlots multi-series charts with inline tables"
+    },
+    {
+      "id": "09_cmsuper_microtype",
+      "document": "paper.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "T1 fontenc + microtype font expansion triggering on-demand cm-super scalable outline recovery"
+    },
+    {
+      "id": "10_babel_multilingual",
+      "document": "multilingual.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "Babel multilingual document with French, German (ngerman alias), Greek (LGR), and Russian Cyrillic (T2A)"
+    },
+    {
+      "id": "11_glossaries_acronyms",
+      "document": "glossary_doc.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "glossaries + makeglossaries with both glossary terms and acronyms"
+    },
+    {
+      "id": "12_imakeidx_index",
+      "document": "indexed_doc.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "imakeidx + makeindex with multiple named indices and nested subentries"
+    },
+    {
+      "id": "13_nomencl_symbols",
+      "document": "nomencl_doc.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "nomencl symbol list with grouped entries and units"
+    },
+    {
+      "id": "14_xelatex_bundled_font",
+      "document": "paper.tex",
+      "engine": "xelatex",
+      "extra_args": [],
+      "expect": "pass",
+      "description": "XeLaTeX with project-bundled OpenType fonts (zero host leaks under --reproducible --locked)"
+    },
+    {
+      "id": "15_lualatex_bundled_font",
+      "document": "paper.tex",
+      "engine": "lualatex",
+      "extra_args": [],
+      "expect": "pass",
+      "description": "LuaLaTeX with project-bundled OpenType fonts and microtype (zero host leaks under --reproducible --locked)"
+    },
+    {
+      "id": "16_custom_latexmkrc",
+      "document": "main.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "Custom project latexmkrc configuring outdir, auxdir, and jobname"
+    },
+    {
+      "id": "17_beamer_deck",
+      "document": "slides.tex",
+      "engine": null,
+      "extra_args": [],
+      "expect": "pass",
+      "description": "Beamer 16:9 presentation deck with overlays, blocks, TikZ diagram, and table"
+    },
+    {
+      "id": "18_host_leak_os_font",
+      "document": "leak_font.tex",
+      "engine": "xelatex",
+      "extra_args": [],
+      "expect": "hermetic_violation",
+      "description": "Intentional OS system font leak confirming rejection under --reproducible --locked"
+    },
+    {
+      "id": "19_host_leak_shell_escape",
+      "document": "leak_shell.tex",
+      "engine": null,
+      "extra_args": ["--shell-escape"],
+      "expect": "hermetic_violation",
+      "description": "Intentional --shell-escape leak confirming rejection under --reproducible --locked"
+    }
+  ]
+}

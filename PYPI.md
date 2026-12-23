@@ -1,48 +1,59 @@
 # texMini
 
-**LaTeX that just works, without managing a full TeX installation.**
+**Real TeX Live without distribution management—fast, reproducible LaTeX for humans and AI agents.**
 
-Install [uv](https://docs.astral.sh/uv/), open a LaTeX project, and run:
+Install [uv](https://docs.astral.sh/uv/), open any LaTeX project, and run:
 
 ```bash
 uvx texmini paper.tex
 ```
 
-texMini verifies a private TinyTeX runtime, discovers and installs missing TeX
-Live packages, then builds with managed `latexmk`. It preserves ordinary LaTeX
-projects and incremental state while avoiding a system TeX installation.
+texMini verifies a private TinyTeX runtime, automatically installs missing TeX
+Live packages, and compiles with managed `latexmk`. It preserves ordinary LaTeX
+projects and incremental build state without touching any system TeX
+installation.
 
 ```bash
 uvx texmini --watch paper.tex
-uvx texmini --engine xelatex paper.tex
+uvx texmini --engine lualatex paper.tex
+uvx texmini --json paper.tex
 uvx texmini --shell-escape minted-paper.tex
 ```
 
-pdfLaTeX, LuaLaTeX, XeLaTeX, BibTeX, Biber, indices, glossaries,
-nomenclatures, minted, Beamer, multifile projects, `latexmkrc`, custom output
-layouts, SyncTeX, cleanup, diagnostics, and watch mode remain supported. Use
-`uv tool install texmini` for a persistent command.
+Supports `pdfLaTeX` (hermetic default), `LuaLaTeX`, `XeLaTeX`, BibTeX, Biber,
+indices, glossaries, nomenclatures, `minted`, Beamer, multi-chapter projects,
+`latexmkrc`, custom output layouts, SyncTeX, cleanup, structured `--json`
+compilation output, and watch mode. Use `uv tool install texmini` for a
+persistent command.
 
-Supported runtimes: macOS Apple Silicon/x86-64, Linux glibc x86-64/ARM64,
-Linux musl x86-64, and Windows x86-64. macOS and Linux need Perl.
+Supported native platforms: macOS (Apple Silicon and x86-64), Linux glibc
+(x86-64 and ARM64), Linux musl (x86-64), and Windows (x86-64). macOS and Linux
+require Perl.
 
-## Reproducing a build
+## Reproducible builds, verification, and archival bundles
 
-texMini 0.7.1 uses a frozen TeX Live 2026 repository and verifies the package
-database and TinyTeX downloads against pinned SHA-256 digests. Create a
-lockfile beside your document and commit it with the sources.
+texMini 0.8.0 pins frozen TeX Live snapshots (`tlpdb_sha256` and per-platform
+runtime SHA-256s) with multi-snapshot compatibility so newer releases continue
+to build and verify historical `texmini.lock` files.
 
 ```bash
-uvx --from texmini==0.7.1 texmini --lock paper.tex
-uvx --from texmini==0.7.1 texmini --locked --reproducible paper.tex
+uvx texmini --lock paper.tex
+uvx texmini --locked --reproducible --receipt paper.tex
+uvx texmini verify --json paper.tex
+uvx texmini bundle --include-runtime paper.tex
 ```
 
-The second command builds in an isolated TeX tree holding exactly the locked
-package revisions and fixes the build time. Add `--receipt` to record a build
-receipt that `texmini verify paper.tex` later checks byte for byte. For
-identical pdfLaTeX output across operating systems, use the same
-[digest-pinned Linux/amd64 image](https://github.com/alexmill/texMini#optional-docker),
-source bytes, and `SOURCE_DATE_EPOCH`, with Docker, Podman, or Apple's
-`container`. Shell escape remains opt-in.
+- `--locked` composes an isolated TeX view holding only the pristine baseline
+  plus the exact locked package revisions.
+- `--reproducible` fixes timestamps (`SOURCE_DATE_EPOCH`, `FORCE_SOURCE_DATE=1`,
+  `TZ=UTC`) and rejects host-environment leaks (OS system fonts, `--shell-escape`).
+- `--receipt` + `texmini verify` check input hashes and byte-identical PDF
+  reproduction.
+- `--bundle` builds and verifies completely offline from a verified archival
+  bundle.
+- `--container` runs the same build in a
+  [digest-pinned Linux image](https://github.com/alexmill/texMini#optional-docker)
+  with Docker, Podman, or Apple `container` for cross-OS / cross-CPU
+  byte-identity.
 
-See the [complete documentation and safety model](https://github.com/alexmill/texMini#readme).
+See the [complete documentation, specs, and agent skill](https://github.com/alexmill/texMini#readme).

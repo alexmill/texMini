@@ -1,0 +1,5 @@
+CustomSerif-Regular.otf and CustomSerif-Bold.otf are renamed copies of
+Latin Modern Roman (lmroman10-regular.otf and lmroman10-bold.otf) from TeX Live,
+distributed under the GUST Font License (GFL).
+They are bundled under ./fonts/ to test project-local OpenType font loading
+under --reproducible --locked with zero host font leaks.

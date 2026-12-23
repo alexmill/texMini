@@ -221,6 +221,33 @@ class InputClassificationTests(unittest.TestCase):
         self.assertEqual(built.latexmkrc, "../latexmkrc")
         self.assertEqual(built.input_map["../latexmkrc"], sha(b"$pdf_mode = 1;\n"))
 
+    def test_latexmkrc_configured_jobname_is_accepted_and_unsafe_rejected(self) -> None:
+        rc = self.project.paper / "latexmkrc"
+        rc.write_bytes(b"$jobname = 'manuscript';\n")
+        data = json.loads(receipt.serialize_receipt(self.project.receipt(latexmkrc=rc)))
+        parsed = receipt.parse_receipt({**data, "jobname": "manuscript"})
+        self.assertEqual(parsed.jobname, "manuscript")
+        with self.assertRaisesRegex(TexMiniError, "Invalid receipt"):
+            receipt.parse_receipt({**data, "jobname": "../escape"})
+
+    def test_xdv_bundled_fonts_are_recorded_as_project_inputs(self) -> None:
+        from test_fonts import _build_minimal_xdv
+
+        font_dir = self.project.paper / "fonts"
+        font_dir.mkdir()
+        bundled = font_dir / "CustomSerif-Regular.otf"
+        bundled.write_bytes(b"OTTO-bundled")
+        managed_font = self.project.runtime / "tex" / "lmroman.otf"
+        managed_font.write_bytes(b"OTTO-managed")
+        (self.project.paper / "paper.xdv").write_bytes(
+            _build_minimal_xdv(["./fonts/CustomSerif-Regular.otf", os.fspath(managed_font)])
+        )
+        _base, inputs = receipt.collect_project_inputs(
+            self.project.layout(), [self.project.runtime]
+        )
+        self.assertEqual(inputs["fonts/CustomSerif-Regular.otf"], sha(b"OTTO-bundled"))
+        self.assertFalse(any("lmroman.otf" in key for key in inputs))
+
     def test_receipt_records_only_allowlisted_latexmk_arguments(self) -> None:
         hostile = [
             ["-e", "system('touch pwned')"],

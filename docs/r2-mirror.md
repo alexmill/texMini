@@ -49,7 +49,11 @@ uv run python scripts/sync_tlnet_snapshot.py \
   --mirror-tinytex-assets
 ```
 
-Before uploading, the script compares both copies of the database, verifies the SHA-512 of every package, source and documentation archive, and checks the five TinyTeX SHA-256 pins. It copies the files with `Cache-Control: public, max-age=31536000, immutable` and updates `src/texmini/runtime_manifest.json`. Pass `--exclude-doc-src` to skip every `<pkg>.doc.tar.xz` and `<pkg>.source.tar.xz` archive in the rsync, verification and upload steps. TinyTeX installs with `option_doc 0` and `option_src 0`, so it never fetches them, and a snapshot shrinks to about 2.5–3 GB. Main and platform archives are still required and verified. Use `--manifest` with a temporary copy to test a candidate before switching the packaged manifest. Revoke the upload token after checking the remote objects.
+Before uploading, the script compares both copies of the database, verifies the SHA-512 of every package, source and documentation archive, and checks the five TinyTeX SHA-256 pins. It copies the files with `Cache-Control: public, max-age=31536000, immutable` and updates `src/texmini/runtime_manifest.json` (preserving previous snapshot pins under `snapshots` when advancing `snapshot_id` so one texMini release continues to build historical `texmini.lock` files). Pass `--exclude-doc-src` to skip every `<pkg>.doc.tar.xz` and `<pkg>.source.tar.xz` archive in the rsync, verification and upload steps. TinyTeX installs with `option_doc 0` and `option_src 0`, so it never fetches them, and a snapshot shrinks to about 2.5–3 GB. Main and platform archives are still required and verified. Use `--manifest` with a temporary copy to test a candidate before switching the packaged manifest. Revoke the upload token after checking the remote objects.
+
+### Aligning canonical annual freezes with TUG `tlnet-final`
+
+For canonical annual TeX Live freezes, sync directly from TUG's permanent `tlnet-final` historic archive (`--source rsync://tug.org/historic/systems/texlive/<YEAR>/tlnet-final/`). Because TUG preserves each year's `tlnet-final` indefinitely, any hosted Cloudflare R2 mirror acts as a fast, replaceable CDN cache rather than a single point of failure—and any lockfile pinned to that freeze can be replayed directly from a TUG mirror via `TEXMINI_REPOSITORY` or from a local archival bundle.
 
 ## 3. Testing a self-hosted mirror
 

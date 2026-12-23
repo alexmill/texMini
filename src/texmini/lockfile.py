@@ -34,6 +34,7 @@ from .runtime import (
     installed_tinytex_packages,
     parse_local_tlpdb,
     read_runtime_metadata,
+    resolve_snapshot_manifest,
 )
 
 LOCKFILE_NAME = "texmini.lock"
@@ -330,6 +331,14 @@ def _fls_managed_relative_paths(root: Path, layout: BuildLayout) -> set[str]:
         except (OSError, ValueError):
             continue
         relative_paths.add(rel)
+    xdv_path = layout.aux_dir / f"{layout.jobname}.xdv"
+    if xdv_path.is_file():
+        from .fonts import xdv_native_font_paths
+
+        for raw in xdv_native_font_paths(xdv_path):
+            relative = _managed_relative_path(Path(raw), base_dir, managed_root)
+            if relative is not None:
+                relative_paths.add(relative)
     return relative_paths
 
 
@@ -476,11 +485,13 @@ def validate_runtime_for_lock(
             )
         return
 
-    if manifest.snapshot_id != lock.snapshot_id:
+    resolved = resolve_snapshot_manifest(lock.snapshot_id, manifest)
+    if resolved is None:
+        known = ", ".join(manifest.known_snapshots)
         raise TexMiniError(
             f"Error: texmini.lock requires snapshot '{lock.snapshot_id}' "
             f"(created with texMini {lock.texmini_version}), but this texMini "
-            f"provides snapshot '{manifest.snapshot_id}'. "
+            f"provides snapshot '{manifest.snapshot_id}' (known snapshots: {known}). "
             f"Run with `uvx texmini=={lock.texmini_version} --locked ...` or "
             "regenerate the lockfile with `texmini --lock`."
         )

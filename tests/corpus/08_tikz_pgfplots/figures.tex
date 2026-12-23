@@ -1,0 +1,67 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+\title{Vector Graphics and Data Plots with TikZ and PGFPlots}
+\author{Katherine Johnson}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\section{Pipeline Architecture}
+Figure~\ref{fig:arch} sketches the compilation pipeline and Figure~\ref{fig:perf} plots build latency.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners, minimum width=2.4cm, minimum height=0.9cm, align=center},
+  arrow/.style={-{Stealth[length=2.5mm]}, thick}
+]
+  \node[box] (src) {Source\\\texttt{.tex}};
+  \node[box, right=1.4cm of src] (view) {Isolated\\View};
+  \node[box, right=1.4cm of view] (pdf) {Verified\\\texttt{.pdf}};
+  \draw[arrow] (src) -- (view);
+  \draw[arrow] (view) -- (pdf);
+\end{tikzpicture}
+\caption{Hermetic compilation pipeline.}
+\label{fig:arch}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.8\linewidth,
+  height=5.5cm,
+  xlabel={Document pages},
+  ylabel={Build time (s)},
+  grid=major,
+  legend pos=north west
+]
+\addplot+[mark=*] table {
+  x y
+  2 0.35
+  10 0.62
+  25 1.14
+  50 2.08
+};
+\addlegendentry{Incremental}
+\addplot+[mark=square*] table {
+  x y
+  2 0.85
+  10 1.40
+  25 2.35
+  50 4.10
+};
+\addlegendentry{Clean locked}
+\end{axis}
+\end{tikzpicture}
+\caption{Build latency scaling across manuscript sizes.}
+\label{fig:perf}
+\end{figure}
+
+\end{document}

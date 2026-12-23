@@ -1,0 +1,32 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage[acronym,toc]{glossaries}
+\usepackage{hyperref}
+
+\makeglossaries
+
+\newglossaryentry{closure}{
+  name={package closure},
+  description={The exact set of TeX Live packages and revisions needed to compile a document}
+}
+
+\newglossaryentry{receipt}{
+  name={build receipt},
+  description={A canonical JSON record binding input hashes, lockfile state, and the output PDF digest}
+}
+
+\newacronym{tlpdb}{TLPDB}{TeX Live Package Database}
+\newacronym{pdf}{PDF}{Portable Document Format}
+
+\title{Glossaries and Acronyms Verification}
+\author{Noam Chomsky}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\section{Overview}
+A locked build verifies every container against the pinned \gls{tlpdb} before assembling a \gls{closure}. When verified, the \gls{receipt} proves that the \gls{pdf} reproduces byte for byte. Subsequent references use short forms such as \gls{tlpdb} and \gls{pdf}.
+
+\printglossaries
+\end{document}

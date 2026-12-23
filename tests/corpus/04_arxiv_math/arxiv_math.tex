@@ -1,0 +1,71 @@
+\documentclass[11pt,reqno]{amsart}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{bm}
+\usepackage{tikz-cd}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage[capitalize]{cleveref}
+
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}{Lemma}[section]
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[section]
+
+\DeclarePairedDelimiter{\norm}{\lVert}{\rVert}
+\DeclareMathOperator{\Hom}{Hom}
+\DeclareMathOperator{\Spec}{Spec}
+
+\title[Cohomological Stability]{Cohomological Stability of Derived Functor Diagrams}
+\author{Alexander Grothendieck}
+\email{ag@example.org}
+
+\begin{document}
+\begin{abstract}
+We establish a stability criterion for derived functors over Noetherian schemes using exact triangles and commutative squares.
+\end{abstract}
+\maketitle
+
+\section{Preliminaries}
+\begin{definition}
+\label{def:exact}
+Let $\mathcal{A}$ and $\mathcal{B}$ be abelian categories. An additive functor $F : \mathcal{A} \to \mathcal{B}$ is \emph{left exact} if it preserves kernels.
+\end{definition}
+
+Consider the commutative diagram in \cref{eq:diagram}:
+\begin{equation}
+\label{eq:diagram}
+\begin{tikzcd}
+  A \arrow[r, "f"] \arrow[d, "\alpha"'] & B \arrow[d, "\beta"] \\
+  C \arrow[r, "g"'] & D
+\end{tikzcd}
+\end{equation}
+
+\section{Main Stability Result}
+\begin{lemma}
+\label{lem:bound}
+For every $\bm{x} \in \mathbb{R}^n$ with $\norm{\bm{x}}_2 \le 1$, we have $\sum_{i=1}^n |x_i|^2 \le 1$.
+\end{lemma}
+
+\begin{proof}
+Immediate from the definition of the Euclidean norm.
+\end{proof}
+
+\begin{theorem}
+\label{thm:main}
+Under \cref{def:exact} and the commuting square \cref{eq:diagram}, the following hold:
+\begin{enumerate}[label=(\roman*)]
+  \item $\Hom_{\mathcal{B}}(F(A), D)$ admits a canonical factorization through $\Spec(R)$;
+  \item The spectral bound of \cref{lem:bound} lifts to the derived category $D^b(\mathcal{A})$.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+Combine \cref{lem:bound} with the universal property of the pullback in \cref{eq:diagram}:
+\begin{align}
+  R^q F(A) &\cong H^q(F(I^\bullet)) \nonumber \\
+           &= \ker(d^q) / \operatorname{im}(d^{q-1}). \label{eq:cohom}
+\end{align}
+Equation~\eqref{eq:cohom} completes the proof.
+\end{proof}
+
+\end{document}

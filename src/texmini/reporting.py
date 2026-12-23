@@ -22,6 +22,9 @@ class Reporter:
     def status(self, message: str) -> None:
         print(message, flush=True)
 
+    def stream_output(self, chunk: str) -> None:
+        print(chunk, end="", flush=True)
+
     def warning(self, message: str) -> None:
         print(message, file=sys.stderr, flush=True)
 
@@ -71,6 +74,8 @@ def _run_grouped(
         options["stdout"] = subprocess.PIPE
         options["stderr"] = subprocess.STDOUT
         options["text"] = True
+        options["encoding"] = "utf-8"
+        options["errors"] = "replace"
     options.update(group_popen_kwargs())
     process = None
     try:
@@ -83,7 +88,10 @@ def _run_grouped(
             assert process.stdout is not None
             for line in process.stdout:
                 output_parts.append(line)
-                print(line, end="", flush=True)
+                if reporter is not None:
+                    reporter.stream_output(line)
+                else:
+                    print(line, end="", flush=True)
             stdout, stderr = "".join(output_parts), None
         else:
             stdout, stderr = process.communicate()
@@ -127,13 +135,15 @@ def _run_command(
     options["stdout"] = subprocess.PIPE
     options["stderr"] = subprocess.STDOUT
     options["text"] = True
+    options["encoding"] = "utf-8"
+    options["errors"] = "replace"
     if reporter.verbose:
         process = subprocess.Popen(args, **options)
         output_parts: list[str] = []
         assert process.stdout is not None
         for line in process.stdout:
             output_parts.append(line)
-            print(line, end="", flush=True)
+            reporter.stream_output(line)
         return subprocess.CompletedProcess(
             args, process.wait(), "".join(output_parts), None
         )

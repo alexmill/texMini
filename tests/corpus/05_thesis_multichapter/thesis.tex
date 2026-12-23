@@ -1,0 +1,22 @@
+\documentclass[11pt]{report}
+\usepackage{thesis}
+\usepackage{subfiles}
+\usepackage[round]{natbib}
+\input{macros/notation}
+
+\title{Hermetic Document Compilation\\\large\thesisdept}
+\author{Barbara Liskov}
+\date{2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\listoffigures
+\listoftables
+
+\subfile{chapters/ch1_intro}
+\include{chapters/ch2_methods}
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}

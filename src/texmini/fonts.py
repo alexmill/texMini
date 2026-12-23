@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import struct
 from importlib.resources import files
 from pathlib import Path
 from typing import Iterable
@@ -14,6 +15,91 @@ _LOG_FONT_PATH_PATTERN = re.compile(
     r"(?:^|[\s<(\[\"'=])((?:/|[A-Za-z]:[\\/])[^<>()\[\]\"'\r\n,;:]+?\.(?:ttf|otf|ttc|dfont|pfb|pfa|woff2?))(?=$|[\s>)\],;:\"'@])",
     re.IGNORECASE,
 )
+
+
+def xdv_native_font_paths(xdv_path: Path) -> list[str]:
+    """Return native font file paths recorded in a XeTeX ``.xdv`` postamble.
+
+    XeTeX does not list OpenType/TrueType fonts loaded through HarfBuzz in its
+    ``.fls`` recorder file, but every native font used in the document is
+    emitted structurally as an ``XDV_DEFINE_NATIVE_FONT`` (opcode 252) record
+    between ``POST`` (248) and ``POST_POST`` (249) in the ``.xdv`` file.
+    """
+    try:
+        data = xdv_path.read_bytes()
+    except OSError:
+        return []
+    idx = len(data) - 1
+    while idx >= 0 and data[idx] == 223:  # DVI/XDV trailing padding
+        idx -= 1
+    if idx < 5:
+        return []
+    fmt_id = data[idx]
+    post_ptr = struct.unpack(">I", data[idx - 4 : idx])[0]
+    post_post_op = data[idx - 5]
+    if fmt_id not in {5, 6, 7} or post_post_op != 249 or post_ptr >= idx - 5 or data[post_ptr] != 248:
+        return []
+    # POST (248) header is 29 bytes: op(1) + p(4) + num(4) + den(4) + mag(4) + l(4) + u(4) + stack(2) + pages(2)
+    pos = post_ptr + 29
+    end = idx - 5
+    fonts: list[str] = []
+    seen: set[str] = set()
+    while pos < end:
+        op = data[pos]
+        pos += 1
+        if op == 138:  # NOP
+            continue
+        if op in {243, 244, 245, 246}:  # FNT_DEF1..4
+            k_len = op - 242
+            if pos + k_len + 14 > end:
+                break
+            pos += k_len + 12
+            a_len, l_len = data[pos], data[pos + 1]
+            pos += 2 + a_len + l_len
+            continue
+        if op == 252:  # XDV_DEFINE_NATIVE_FONT
+            if pos + 11 > end:
+                break
+            _fontnum, _size, flags = struct.unpack(">IIH", data[pos : pos + 10])
+            pos += 10
+            ps_len = data[pos]
+            pos += 1
+            if pos + ps_len > end:
+                break
+            font_path = data[pos : pos + ps_len].decode("utf-8", errors="replace")
+            pos += ps_len
+            if fmt_id >= 6:
+                if pos + 4 > end:
+                    break
+                pos += 4  # font index within collection (.ttc)
+            else:
+                if pos + 1 > end:
+                    break
+                fam_len = data[pos]
+                pos += 1 + fam_len
+                if pos + 1 > end:
+                    break
+                sty_len = data[pos]
+                pos += 1 + sty_len
+            if flags & 0x0200:  # XDV_FLAG_COLORED
+                pos += 4
+            if fmt_id < 6 and (flags & 0x0800):  # XDV_FLAG_VARIATIONS (v5 AAT)
+                if pos + 2 > end:
+                    break
+                n_var = struct.unpack(">H", data[pos : pos + 2])[0]
+                pos += 2 + 4 * n_var
+            if flags & 0x1000:  # XDV_FLAG_EXTEND
+                pos += 4
+            if flags & 0x2000:  # XDV_FLAG_SLANT
+                pos += 4
+            if flags & 0x4000:  # XDV_FLAG_EMBOLDEN
+                pos += 4
+            if font_path and font_path not in seen:
+                seen.add(font_path)
+                fonts.append(font_path)
+            continue
+        break
+    return fonts
 
 
 def _is_within_allowed_roots(
@@ -58,11 +144,11 @@ def detect_system_font_leaks(
 
     leaked: set[str] = set()
 
+    base_dir = recorder_path.parent.resolve()
     if recorder_path.is_file():
         recorded = recorder_path.read_text(
             encoding="utf-8", errors="replace"
         ).splitlines()
-        base_dir = recorder_path.parent.resolve()
         for line in recorded:
             if line.startswith("PWD "):
                 pwd = Path(line[4:].strip())
@@ -76,6 +162,18 @@ def detect_system_font_leaks(
                 continue
             candidate = _normalize_candidate_path(raw, base_dir)
             if not _is_within_allowed_roots(candidate, allowed):
+                leaked.add(os.fspath(candidate))
+
+    xdv_path = recorder_path.with_suffix(".xdv")
+    if xdv_path.is_file():
+        for raw in xdv_native_font_paths(xdv_path):
+            if not raw:
+                continue
+            candidate = _normalize_candidate_path(raw, base_dir)
+            if (
+                candidate.suffix.lower() in SYSTEM_FONT_EXTENSIONS
+                or candidate.is_file()
+            ) and not _is_within_allowed_roots(candidate, allowed):
                 leaked.add(os.fspath(candidate))
 
     if log_path.is_file():

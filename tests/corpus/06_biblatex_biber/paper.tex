@@ -1,0 +1,21 @@
+\documentclass[11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{csquotes}
+\usepackage[backend=biber,style=authoryear-comp,sorting=nyt]{biblatex}
+\usepackage{hyperref}
+
+\addbibresource{refs.bib}
+
+\title{Modern Citations with BibLaTeX and Biber}
+\author{Marie Curie}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\section{Literature Review}
+Foundational works in typesetting and programming languages \parencite{knuth1984,lamport1994} establish conventions still used in contemporary scholarly workflows. As \textcite{shannon1948} demonstrated, formalizing channels clarifies information bounds.
+
+\printbibliography
+\end{document}

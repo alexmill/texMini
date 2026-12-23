@@ -1,29 +1,58 @@
 # texMini
 
-**LaTeX that just works, without managing a full TeX installation.**
+**Real TeX Live without distribution management—fast, reproducible LaTeX for humans and AI agents.**
 
-Compile a paper, thesis, slide deck, or existing LaTeX project with one command. texMini provides a real TeX Live environment that assembles itself around the documents you build.
+Compile any existing LaTeX paper, thesis, or slide deck with one command. No 5 GB distribution installer, no Overleaf lock-in, no markup rewrite, and no silent package drift.
 
-- **Only the TeX you use.** texMini starts with a compact foundation and installs packages only when your documents need them, so its shared TeX distribution stays no larger than your work requires.
-- **A repeatable setup.** texMini is a versioned Python package. [uv](https://docs.astral.sh/uv/) can run an exact release with its Python dependencies, while each texMini release pins the same TinyTeX starting point on every supported platform.
-- **Built for AI agents and automation.** One noninteractive command produces concise, stable output, actionable errors, and reliable exit codes that AI agents, scripts, and CI can understand.
+- **Zero-install LaTeX:** Run `uvx texmini paper.tex` on ordinary `pdfLaTeX`, `LuaLaTeX`, or `XeLaTeX` projects (BibTeX/Biber, `latexmkrc`, indices, glossaries, Beamer). texMini provisions only the packages your paper needs into a private `~/.texmini` runtime.
+- **Byte-identical reproducibility:** Pin exact TeX Live snapshots and package revisions in `texmini.lock`, compile in isolated views (`--locked --reproducible`), record canonical receipts (`--receipt`), verify reproduction with `texmini verify`, and export air-gapped archives with `texmini bundle`.
+- **Built for AI agents & CI:** Pass `--json` to emit a single parseable JSON object on every exit path, fail loudly on incomplete PDFs (missing glyphs or unresolved citations), and drop in [`skills/texmini/SKILL.md`](skills/texmini/SKILL.md) or the [10-line GitHub Actions workflow](docs/ci-verification.md#quick-start-10-line-github-actions-workflow).
+- **Native speed, optional containers:** Stay native with `uvx texmini` for daily writing; escalate to `--container` (Docker, Podman, or Apple `container`) with digest-pinned Linux images whenever you need cross-OS / cross-CPU byte-identity.
 
 ## Quick start
 
-Install [uv](https://docs.astral.sh/uv/), open a terminal in your LaTeX project, and run:
+### 1. Compile any paper (no TeX install required)
+
+Install [uv](https://docs.astral.sh/uv/), open your LaTeX project, and run:
 
 ```bash
 uvx texmini paper.tex
 ```
 
-Your PDF appears beside the source. Run the same command again whenever the document changes; texMini reuses its toolchain and build state to make later builds fast.
-
-Install the command if you use it regularly:
+Your PDF appears beside the source. For everyday use, install the command once:
 
 ```bash
 uv tool install texmini
-texmini paper.tex
+texmini paper.tex              # incremental rebuilds stay fast
+texmini --watch paper.tex      # rebuild on save (no viewer hijacking)
 ```
+
+### 2. Lock, verify, and archive a paper
+
+```bash
+texmini --lock paper.tex                                # write texmini.lock
+texmini --locked --reproducible --receipt paper.tex     # isolated build + paper.receipt.json
+texmini verify paper.tex                                # verify inputs & byte-identical PDF
+texmini bundle --include-runtime paper.tex              # air-gapped offline archive
+```
+
+### 3. Use from AI agents and CI
+
+```bash
+uvx texmini --json paper.tex                            # single JSON object on stdout
+uvx texmini verify --json paper.tex                     # 0 verified, 1 mismatch, 2 error, 3 inconclusive
+```
+
+### Documentation map
+
+| Guide | What it covers |
+| --- | --- |
+| [Receipts, verification & CI](docs/ci-verification.md) | 10-line GitHub Actions workflow, `--receipt`, `texmini verify`, tracked-ledger model |
+| [Archival bundles](docs/archival-bundles.md) | `texmini bundle`, `--offline`, air-gapped `--bundle` verification |
+| [Container builds](docs/containers.md) | `--container` with Docker, Podman, and Apple `container` (`@sha256` pinning) |
+| [Artifact & protocol specs](docs/specs.md) | 1-page reference schemas for `texmini.lock`, receipts, bundles, manifests, and `--json` |
+| [Agent skill (`SKILL.md`)](skills/texmini/SKILL.md) | Drop-in skill for Claude Code, Codex, Cursor, and Antigravity |
+| [Guiding principles](docs/guiding-principles.md) & [Diagnostic boundary](docs/diagnostic-responsibility.md) | Architecture north star and what texMini will (and will never) touch automatically |
 
 ## How it works
 
@@ -127,6 +156,7 @@ Options:
 - `--watch`: rebuild when project files change without launching a PDF viewer. `-pvc` is an alias.
 - `--shell-escape`: permit the document to run external commands. `-shell-escape` is an alias.
 - `--verbose`: show complete TeX, `latexmk`, Biber, and package-manager output.
+- `--json`: emit a single machine-readable JSON summary to stdout on both success and failure (all progress and `--verbose` transcripts go to stderr).
 - `--no-install`: do not install missing TeX Live packages.
 - `--offline` (with `--locked`): never use the network; the runtime and locked packages must already be installed.
 - `--bundle PATH` (with `--locked`): take the runtime and locked packages only from a verified [archival bundle](docs/archival-bundles.md); implies `--offline`.
@@ -254,9 +284,16 @@ A PDF with missing characters or unresolved citations or references is an incomp
 
 ## Automation and AI agents
 
-texMini is noninteractive and uses stable status lines without spinners or terminal-only formatting. A successful build exits with zero; a failed build returns the underlying nonzero status, retains its log and diagnostic files, and prints the primary error near the end. Use `--verbose` for complete tool transcripts and `--clean` when an automation should remove supported auxiliary files after success.
+texMini is noninteractive and built for scripts, CI, and AI coding agents. Pass `--json` to emit a single JSON object to stdout on both success and failure (matching `texmini verify --json` and `texmini bundle --json`), with all progress chatter routed to stderr:
 
-This makes texMini friendly to scripts, CI, and AI coding agents without adding an agent-specific protocol: the same small CLI is used by people and automation.
+```bash
+uvx texmini --json paper.tex
+```
+
+The JSON payload reports `ok`, `returncode`, `engine`, `tex_file`, `pdf_path`, `pdf_sha256`, `log_path`, `elapsed_seconds`, `pdf_changed`, `failure_kind`, `primary_error`, `warnings`, `host_leaks`, `lockfile`, and `receipt`. Incomplete PDFs (missing characters or unresolved citations/references) return `ok: false`, `returncode: 1`, and `failure_kind: "incomplete_pdf"`.
+
+- **Agent Skill:** Copy or install [`skills/texmini/SKILL.md`](skills/texmini/SKILL.md) for Claude Code, Codex, Cursor, or Antigravity.
+- **Format Specs:** See [`docs/specs.md`](docs/specs.md) for the exact schemas and verification rules of `texmini.lock`, receipts, bundles, snapshot manifests, and `--json` outputs.
 
 ## Why texMini
 
@@ -283,7 +320,7 @@ texMini combines conventional TeX compatibility with a disposable and portable c
 
 ## Reproducibility and `texmini.lock`
 
-The [runtime manifest](src/texmini/runtime_manifest.json) pins the TinyTeX baseline for each platform and the SHA-256 of the TeX Live package database. The `tl-2026.08` snapshot hosts both on the [frozen mirror](docs/r2-mirror.md). texMini checks the database before invoking `tlmgr` and again on download, so annual TeX Live releases and signing key expiry do not change the package set.
+The [runtime manifest](src/texmini/runtime_manifest.json) pins the TinyTeX baseline for each platform and the SHA-256 of the TeX Live package database, and supports an append-only `snapshots` registry so one current texMini transparently builds, bundles, and verifies historical `texmini.lock` files. The `tl-2026.08` snapshot hosts both on the [frozen mirror](docs/r2-mirror.md). texMini checks the database before invoking `tlmgr` and again on download, so annual TeX Live releases and signing key expiry do not change the package set. See [Artifact & Protocol Specifications](docs/specs.md) for the complete schemas.
 
 ### Project lockfiles (`texmini.lock`)
 
@@ -348,7 +385,7 @@ Containers are an opt-in verification layer, never a prerequisite. `--container`
 ```bash
 # Once: record the image in texmini.lock. Each GitHub Release (0.7.1 and later)
 # attaches texmini-image.txt: ghcr.io/alexmill/texmini@sha256:<digest>.
-gh release download v0.7.1 --repo alexmill/texMini --pattern texmini-image.txt
+gh release download v0.8.0 --repo alexmill/texMini --pattern texmini-image.txt
 texmini --lock --container --container-image "$(cat texmini-image.txt)" paper.tex
 
 # Every build afterwards, on any host:

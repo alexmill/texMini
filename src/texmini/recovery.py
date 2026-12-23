@@ -16,7 +16,7 @@ BUILD_TOOL_PACKAGES = {
 }
 ENGINE_PACKAGES = {"xelatex": "xetex"}
 MANAGED_FILE_EXTENSIONS = frozenset(
-    ".sty .cls .bst .bbx .cbx .def .fd .ldf .map .tfm .pfb .otf .ttf .enc .cfg".split()
+    ".sty .cls .bst .bbx .cbx .def .dfu .fd .ldf .map .tfm .pfb .otf .ttf .enc .cfg".split()
 )
 
 

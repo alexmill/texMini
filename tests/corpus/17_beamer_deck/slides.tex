@@ -1,0 +1,49 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Madrid}
+\usepackage{booktabs}
+\usepackage{tikz}
+
+\title{Reproducible LaTeX Builds}
+\subtitle{Isolated Views, Receipts, and Offline Bundles}
+\author{Margaret Hamilton}
+\institute{Software Engineering Division}
+\date{2026}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Key Guarantees}
+  \begin{itemize}
+    \item<1-> Immutable TeX Live snapshots pinned by \texttt{tlpdb\_sha256}
+    \item<2-> Isolated per-project views composed from the pristine baseline
+    \item<3-> Byte-identical verification via \texttt{texmini verify}
+  \end{itemize}
+  \begin{block}{Core Principle}
+    Provision the toolchain—never repair the document.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Pipeline Overview}
+  \centering
+  \begin{tikzpicture}[node distance=2.8cm, every node/.style={draw, rounded corners, inner sep=6pt}]
+    \node (a) {\texttt{texmini --lock}};
+    \node (b) [right of=a] {\texttt{--locked --receipt}};
+    \node (c) [right of=b] {\texttt{texmini verify}};
+    \draw[->, thick] (a) -- (b);
+    \draw[->, thick] (b) -- (c);
+  \end{tikzpicture}
+  \medskip
+  \begin{tabular}{@{}lc@{}}
+    \toprule
+    Check & Enforced \\
+    \midrule
+    Host leaks & Zero \\
+    PDF digest & Exact \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\end{document}

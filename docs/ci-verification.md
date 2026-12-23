@@ -2,6 +2,25 @@
 
 A paper's canonical artifact is its readable repository: data, analysis code, tracked results, `.tex` sources, and the environment closures `uv.lock` and `texmini.lock`. The PDF is a deterministic view of that repository. A **build receipt** records that view, and `texmini verify` checks it again on any machine.
 
+## Quick start: 10-line GitHub Actions workflow
+
+Drop this into `.github/workflows/verify-pdf.yml` to build and verify a locked paper on every pull request (for cross-OS byte-identity, record the receipt with `--container` and keep `ubuntu-24.04`):
+
+```yaml
+name: Verify PDF
+on: [pull_request, push]
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uvx texmini --json --locked --reproducible paper.tex
+      - run: uvx texmini verify --json paper.tex
+```
+
+Every nonzero exit from `texmini verify`—including `3` (`platform_mismatch` / inconclusive)—fails the job automatically. For a full data-to-PDF workflow with caching and a hashed analysis ledger, see [CI](#ci) below.
+
 ## Writing a receipt
 
 ```bash

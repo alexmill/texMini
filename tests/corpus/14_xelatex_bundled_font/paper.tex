@@ -1,0 +1,37 @@
+% !TeX program = xelatex
+\documentclass[11pt]{article}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{fontspec}
+
+\setmainfont{CustomSerif}[
+  Path = ./fonts/,
+  Extension = .otf,
+  UprightFont = *-Regular,
+  BoldFont = *-Bold,
+]
+
+\title{Hermetic XeLaTeX with Project-Bundled OpenType Fonts}
+\author{Évariste Galois}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\section{Typography}
+This document loads its \textbf{OpenType serif fonts} exclusively from \texttt{./fonts/} inside the repository—never from host operating-system font directories. Unicode punctuation (—, “quotes”, café, naïve) renders cleanly.
+
+\begin{table}[htbp]
+\centering
+\caption{Bundled Font Assets}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Style & File \\
+\midrule
+Upright & \texttt{fonts/CustomSerif-Regular.otf} \\
+Bold & \texttt{fonts/CustomSerif-Bold.otf} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}

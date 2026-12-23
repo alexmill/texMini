@@ -473,7 +473,10 @@ def verify_bundle(source: BundleSource, lock: ProjectLock, manifest) -> Verified
         stem, dot, arch = package_name.rpartition(".")
         return bool(dot) and bool(arch) and stem in locked_names
 
-    assets = {asset.filename: asset for asset in manifest.assets.values()}
+    from .runtime import resolve_snapshot_manifest
+
+    target_manifest = resolve_snapshot_manifest(lock.snapshot_id, manifest) or manifest
+    assets = {asset.filename: asset for asset in target_manifest.assets.values()}
     runtime_assets: set[str] = set()
     for name, digest in digests.items():
         if name in {BUNDLE_LOCK, tlpdb_member}:
@@ -763,6 +766,7 @@ def create_bundle(
         effective_repository,
         load_runtime_manifest,
         read_runtime_metadata,
+        resolve_snapshot_manifest,
         tinytex_platform_key,
         tinytex_root,
     )
@@ -785,11 +789,13 @@ def create_bundle(
             "Error: texmini.lock does not pin tlpdb_sha256, so its packages cannot be "
             "bundled verifiably. Regenerate the lockfile with `texmini --lock`."
         )
-    manifest = load_runtime_manifest()
-    if manifest.snapshot_id != lock.snapshot_id:
+    default_manifest = load_runtime_manifest()
+    manifest = resolve_snapshot_manifest(lock.snapshot_id, default_manifest)
+    if manifest is None:
+        known = ", ".join(default_manifest.known_snapshots)
         raise TexMiniError(
             f"Error: texmini.lock requires snapshot '{lock.snapshot_id}', but this "
-            f"texMini provides '{manifest.snapshot_id}'. Run "
+            f"texMini provides '{default_manifest.snapshot_id}' (known snapshots: {known}). Run "
             f"`uvx texmini=={lock.texmini_version} bundle ...` instead."
         )
     selected = sorted(set(platforms or [tinytex_platform_key()]))

@@ -32,6 +32,7 @@ class FailureKind(str, Enum):
     CONTAINER_UNAVAILABLE = "container_unavailable"
     DISABLED = "disabled"
     HERMETIC_VIOLATION = "hermetic_violation"
+    INCOMPLETE_PDF = "incomplete_pdf"
     INSTALL_FAILED = "install_failed"
     INTEGRITY = "integrity"
     LOCK_DRIFT = "lock_drift"
@@ -68,6 +69,7 @@ class CliConfig:
     container_platform: str | None = None
     # --receipt: "" selects the default path beside the document.
     receipt: str | None = None
+    as_json: bool = False
 
 
 @dataclass(frozen=True)

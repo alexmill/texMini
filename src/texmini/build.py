@@ -56,6 +56,7 @@ from .project import (
     babel_language_candidates,
     resolve_engine,
     tex_log_requirements,
+    utf8_encoding_candidates,
 )
 from .reporting import (
     Reporter,
@@ -93,6 +94,7 @@ from .runtime import (
     managed_executable,
     missing_tinytex_source_files,
     read_runtime_metadata,
+    resolve_snapshot_manifest,
     resolve_tinytex_packages,
     runtime_supports_layout_hook,
     tinytex_env,
@@ -466,6 +468,8 @@ def run_tinytex_compile_with_layout(
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
         "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
         "bufsize": 1,
         # Own process group: an interrupt stops pdflatex & co., not only latexmk.
         # stdin is a pipe and TeX runs in nonstopmode, so nothing reads the TTY.
@@ -537,7 +541,7 @@ def run_tinytex_compile_with_layout(
                         continue
                     output_parts.append(item)
                     if reporter.verbose:
-                        print(item, end="", flush=True)
+                        reporter.stream_output(item)
             except BaseException:
                 # Ctrl-C, SIGTERM/SIGHUP (texmini._process.Terminated), or an
                 # error: stop latexmk's whole process group. A surviving
@@ -799,10 +803,12 @@ def _prepare_locked_view(
             )
         if source is not None:
             baseline = reconstruct_baseline(
-                root, state_dir, platform_key, reporter, source=source
+                root, state_dir, platform_key, reporter, source=source, manifest=manifest
             )
         else:
-            baseline = reconstruct_baseline(root, state_dir, platform_key, reporter)
+            baseline = reconstruct_baseline(
+                root, state_dir, platform_key, reporter, manifest=manifest
+            )
     repository = source if source is not None else effective_repository(manifest, lock.repository)
     try:
         resolution = resolve_locked_packages(
@@ -939,7 +945,8 @@ def _run_build_in_runtime(
     request: BuildRequest, reporter: Reporter, views: list[RuntimeView]
 ) -> BuildOutcome:
     lock: ProjectLock | None = None
-    manifest = load_runtime_manifest()
+    default_manifest = load_runtime_manifest()
+    manifest = default_manifest
     effective_shell_escape = request.shell_escape or any(
         is_shell_escape_argument(arg) for arg in request.latexmk_args
     )
@@ -947,6 +954,7 @@ def _run_build_in_runtime(
 
     if request.locked:
         lock = load_lockfile(lockfile_path(request.tex_file))
+        manifest = resolve_snapshot_manifest(lock.snapshot_id, default_manifest) or default_manifest
         check_container_lock(lock)
         if (
             request.explicit_engine is not None
@@ -1013,7 +1021,9 @@ def _run_build_in_runtime(
             return _early_outcome(request, FailureKind.DISABLED, error)
     try:
         if source is not None:
-            install_tinytex_runtime(root, reporter, source=source)
+            install_tinytex_runtime(root, reporter, source=source, manifest=manifest)
+        elif manifest is not default_manifest:
+            install_tinytex_runtime(root, reporter, manifest=manifest)
         else:
             install_tinytex_runtime(root, reporter)
     except IntegrityError as error:
@@ -1339,6 +1349,17 @@ def _run_build_in_runtime(
             ):
                 file_evidence[file_name] = (
                     "Babel runtime request and language definition", "lookup",
+                )
+                if file_name not in missing_files:
+                    missing_files.append(file_name)
+        dfu_candidates = utf8_encoding_candidates(layout.log_path)
+        if dfu_candidates:
+            for file_name in missing_tinytex_source_files(
+                root, effective_request.tex_file, source_files=dfu_candidates,
+                env=env, source_paths=requirements.sources, reporter=reporter,
+            ):
+                file_evidence[file_name] = (
+                    "LaTeX UTF-8 font encoding mapping", "lookup",
                 )
                 if file_name not in missing_files:
                     missing_files.append(file_name)
@@ -1695,6 +1716,158 @@ def run_document_build(
         offline=config.offline,
         bundle=config.bundle,
     )
+
+
+COMPILE_JSON_SCHEMA_VERSION = 1
+
+
+def _optional_sha256(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    from .receipt import sha256_file
+
+    try:
+        return sha256_file(path)
+    except OSError:
+        return None
+
+
+def _primary_error_dict(error: PrimaryError | None) -> dict[str, object] | None:
+    if error is None:
+        return None
+    return {
+        "file": error.file,
+        "line": error.line,
+        "message": error.message,
+    }
+
+
+def compile_error_json_payload(
+    *,
+    returncode: int,
+    elapsed_seconds: float,
+    engine: str | None,
+    tex_file: str | None,
+    message: str,
+    failure_kind: FailureKind | None = None,
+) -> dict[str, object]:
+    cleaned = message[len("Error: "):] if message.startswith("Error: ") else message
+    return {
+        "elapsed_seconds": round(max(0.0, elapsed_seconds), 3),
+        "engine": engine,
+        "failure_kind": failure_kind.value if failure_kind is not None else None,
+        "host_leaks": [],
+        "lockfile": None,
+        "log_path": None,
+        "ok": False,
+        "pdf_changed": False,
+        "pdf_path": None,
+        "pdf_sha256": None,
+        "primary_error": {"file": None, "line": None, "message": cleaned},
+        "receipt": None,
+        "returncode": returncode,
+        "schema_version": COMPILE_JSON_SCHEMA_VERSION,
+        "tex_file": tex_file,
+        "warnings": [],
+    }
+
+
+def report_build_result_json(
+    outcome: BuildOutcome,
+    tex_file: str,
+    engine: str,
+    clean: bool,
+) -> tuple[int, dict[str, object]]:
+    layout = outcome.layout or default_build_layout(tex_file)
+    warnings = document_warnings(layout.log_path)
+    incomplete_warnings = incomplete_document_warnings(warnings)
+    pdf_path_str = layout.display_pdf if layout.pdf_path.is_file() else None
+    pdf_sha = _optional_sha256(layout.pdf_path)
+
+    if outcome.returncode != 0:
+        exit_code = 1 if outcome.returncode == EXIT_RESERVED_PLATFORM else outcome.returncode
+        log_path_str = layout.display_log if layout.log_path.is_file() else None
+        payload: dict[str, object] = {
+            "elapsed_seconds": round(max(0.0, outcome.elapsed_seconds), 3),
+            "engine": engine,
+            "failure_kind": outcome.failure_kind.value if outcome.failure_kind is not None else None,
+            "host_leaks": list(outcome.host_leaks),
+            "lockfile": None,
+            "log_path": log_path_str,
+            "ok": False,
+            "pdf_changed": outcome.pdf_changed,
+            "pdf_path": pdf_path_str,
+            "pdf_sha256": pdf_sha,
+            "primary_error": _primary_error_dict(outcome.primary_error),
+            "receipt": None,
+            "returncode": exit_code,
+            "schema_version": COMPILE_JSON_SCHEMA_VERSION,
+            "tex_file": tex_file,
+            "warnings": warnings,
+        }
+        return exit_code, payload
+
+    if incomplete_warnings:
+        log_path_str = layout.display_log if layout.log_path.is_file() else None
+        payload = {
+            "elapsed_seconds": round(max(0.0, outcome.elapsed_seconds), 3),
+            "engine": engine,
+            "failure_kind": FailureKind.INCOMPLETE_PDF.value,
+            "host_leaks": list(outcome.host_leaks),
+            "lockfile": None,
+            "log_path": log_path_str,
+            "ok": False,
+            "pdf_changed": outcome.pdf_changed,
+            "pdf_path": pdf_path_str,
+            "pdf_sha256": pdf_sha,
+            "primary_error": {
+                "file": None,
+                "line": None,
+                "message": (
+                    f"Built {layout.display_pdf} with missing document content: "
+                    "missing characters or unresolved citations or references"
+                ),
+            },
+            "receipt": None,
+            "returncode": 1,
+            "schema_version": COMPILE_JSON_SCHEMA_VERSION,
+            "tex_file": tex_file,
+            "warnings": warnings,
+        }
+        return 1, payload
+
+    if clean:
+        cleanup_auxiliary_files(tex_file, layout)
+    log_path_str = layout.display_log if layout.log_path.is_file() else None
+    lockfile_str = (
+        layout._display_path(outcome.lockfile_written)
+        if outcome.lockfile_written is not None
+        else None
+    )
+    receipt_str = (
+        layout._display_path(outcome.receipt_written)
+        if outcome.receipt_written is not None
+        else None
+    )
+    payload = {
+        "elapsed_seconds": round(max(0.0, outcome.elapsed_seconds), 3),
+        "engine": engine,
+        "failure_kind": None,
+        "host_leaks": list(outcome.host_leaks),
+        "lockfile": lockfile_str,
+        "log_path": log_path_str,
+        "ok": True,
+        "pdf_changed": outcome.pdf_changed,
+        "pdf_path": pdf_path_str,
+        "pdf_sha256": pdf_sha,
+        "primary_error": None,
+        "receipt": receipt_str,
+        "returncode": 0,
+        "schema_version": COMPILE_JSON_SCHEMA_VERSION,
+        "tex_file": tex_file,
+        "warnings": warnings,
+    }
+    return 0, payload
 
 
 def report_build_result(

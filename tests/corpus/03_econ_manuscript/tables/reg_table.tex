@@ -1,0 +1,25 @@
+\begin{table}[htbp]
+\centering
+\singlespacing
+\begin{threeparttable}
+\caption{Baseline Difference-in-Differences Estimates}
+\label{tab:mainreg}
+\begin{tabular}{l d{2.3} d{2.3}}
+\toprule
+ & \multicolumn{1}{c}{(1) Log Price} & \multicolumn{1}{c}{(2) Dispersion} \\
+\midrule
+Post $\times$ Treated & -0.042^{***} & -0.067^{***} \\
+ & (0.008) & (0.014) \\
+Store FE & \multicolumn{1}{c}{Yes} & \multicolumn{1}{c}{Yes} \\
+Week FE & \multicolumn{1}{c}{Yes} & \multicolumn{1}{c}{Yes} \\
+\midrule
+$N$ & \multicolumn{1}{c}{48,480} & \multicolumn{1}{c}{48,480} \\
+$R^2$ & 0.812 & 0.645 \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}
+\footnotesize
+\item \textit{Notes:} Clustered standard errors in parentheses. $^{***}p<0.01$.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}

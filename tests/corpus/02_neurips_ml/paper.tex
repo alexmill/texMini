@@ -1,0 +1,76 @@
+\documentclass[11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{neurips_style}
+\usepackage{amsmath,amsfonts,amssymb}
+\usepackage{nicefrac}
+\usepackage{booktabs}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{subcaption}
+\usepackage[round]{natbib}
+\usepackage[colorlinks=true,citecolor=blue!60!black,linkcolor=blue!60!black]{hyperref}
+\usepackage[capitalize,noabbrev]{cleveref}
+
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+
+\title{\textbf{Variance-Reduced Adaptive Optimization Under Deterministic Scheduling}}
+\author{Alan Turing \quad Emmy Noether \\ \texttt{\{turing,noether\}@example.edu}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present a deterministic schedule for stochastic gradient updates that eliminates nondeterministic batch ordering without sacrificing convergence rate $\mathcal{O}(\nicefrac{1}{\sqrt{T}})$.
+\end{abstract}
+
+\section{Introduction}
+Modern deep learning benchmarks depend heavily on reproducible evaluation~\citep{lecun2015,goodfellow2016}. In \cref{sec:method} we formulate our update rule (\cref{alg:vras}) and summarize empirical benchmarks in \cref{tab:benchmarks}.
+
+\section{Method}
+\label{sec:method}
+Given objective $f(\theta) = \E_{\xi}[F(\theta; \xi)]$ over $\theta \in \R^d$, we maintain an exponential moving average of gradients:
+\begin{equation}
+  m_t = \beta_1 m_{t-1} + (1 - \beta_1) g_t, \qquad \theta_{t+1} = \theta_t - \eta_t \frac{m_t}{\sqrt{v_t} + \epsilon}.
+  \label{eq:update}
+\end{equation}
+
+\begin{algorithm}[t]
+\caption{Deterministic Variance-Reduced Step}
+\label{alg:vras}
+\begin{algorithmic}[1]
+\Require Initial parameters $\theta_0$, step sizes $\{\eta_t\}_{t=1}^T$, seed $s$
+\For{$t = 1, \dots, T$}
+  \State Sample deterministic batch $\mathcal{B}_t \gets \textsc{Permute}(s, t)$
+  \State Compute gradient $g_t \gets \frac{1}{|\mathcal{B}_t|}\sum_{i \in \mathcal{B}_t} \nabla F(\theta_t; x_i)$
+  \State Update $\theta_{t+1}$ using \cref{eq:update}
+\EndFor
+\State \Return $\theta_T$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Experiments}
+\begin{table}[t]
+\centering
+\caption{Test perplexity across three random seeds (lower is better).}
+\label{tab:benchmarks}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Method & Seed 1 & Seed 2 & Mean \\
+\midrule
+SGD + Momentum & 21.4 & 21.7 & 21.55 \\
+AdamW & 19.8 & 19.9 & 19.85 \\
+\textbf{Deterministic VRAS} & \textbf{19.1} & \textbf{19.2} & \textbf{19.15} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\citet{goodfellow2016} note that stable hyperparameters simplify cross-architecture comparisons; \cref{tab:benchmarks} confirms consistent gains.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}

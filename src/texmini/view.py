@@ -486,7 +486,12 @@ def load_baseline(root: Path, state_dir: Path, platform_key: str) -> BaselineRec
 
 
 def reconstruct_baseline(
-    root: Path, state_dir: Path, platform_key: str, reporter: Reporter, source=None
+    root: Path,
+    state_dir: Path,
+    platform_key: str,
+    reporter: Reporter,
+    source=None,
+    manifest=None,
 ) -> BaselineRecord:
     """Rebuild the baseline record from the pinned TinyTeX archive.
 
@@ -499,7 +504,7 @@ def reconstruct_baseline(
         read_runtime_metadata,
     )
 
-    manifest = load_runtime_manifest()
+    manifest = manifest if manifest is not None else load_runtime_manifest()
     asset = manifest.assets.get(platform_key)
     if asset is None:
         raise TexMiniError(f"Error: No pinned TinyTeX asset for platform {platform_key}.")

@@ -1,0 +1,29 @@
+% !TeX program = lualatex
+\documentclass[11pt]{article}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{fontspec}
+\usepackage{microtype}
+
+\setmainfont{CustomSerif}[
+  Path = ./fonts/,
+  Extension = .otf,
+  UprightFont = *-Regular,
+  BoldFont = *-Bold,
+]
+
+\title{Hermetic LuaLaTeX with Project-Bundled OpenType Fonts}
+\author{Sofya Kovalevskaya}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\section{Microtypography in LuaLaTeX}
+LuaLaTeX combines \textbf{project-bundled OpenType fonts} with \texttt{microtype} protrusion and deterministic trailer IDs under \texttt{--reproducible}. No host OS font directories are consulted.
+
+\begin{equation}
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}.
+\end{equation}
+
+\end{document}

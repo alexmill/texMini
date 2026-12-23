@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Freeze a TeX Live `tlnet` snapshot to Cloudflare R2 (or S3) and update runtime_manifest.json."""
+"""Freeze a TeX Live `tlnet` snapshot to Cloudflare R2 (or S3) and update runtime_manifest.json.
+
+For canonical annual TeX Live freezes, sync directly from TUG's permanent
+``tlnet-final`` archive (for example
+``rsync://tug.org/historic/systems/texlive/<YEAR>/tlnet-final/``) so the hosted
+R2 mirror serves as a fast CDN cache backed by a permanent institutional archive.
+When advancing to a new ``snapshot_id``, the previous default snapshot pin is
+preserved under ``snapshots`` in ``runtime_manifest.json`` so one current
+texMini continues to build and verify historical ``texmini.lock`` files.
+"""
 
 from __future__ import annotations
 
@@ -230,6 +239,20 @@ def upload_directory(
         subprocess.run(command, check=True)
 
 
+def _snapshot_record(entry: dict[str, object]) -> dict[str, object]:
+    """Extract the portable per-snapshot fields for the append-only ``snapshots`` map."""
+    keys = (
+        "snapshot_id",
+        "tinytex_version",
+        "repository",
+        "tlpdb_sha256",
+        "tlpdb_path",
+        "asset_base_url",
+        "assets",
+    )
+    return {key: entry[key] for key in keys if key in entry}
+
+
 def build_updated_manifest(
     existing_manifest: dict[str, object],
     *,
@@ -241,6 +264,16 @@ def build_updated_manifest(
     asset_base_url: str | None,
 ) -> dict[str, object]:
     updated = json.loads(json.dumps(existing_manifest))
+    previous_snapshots: dict[str, object] = {}
+    if isinstance(existing_manifest.get("snapshots"), dict):
+        previous_snapshots = json.loads(json.dumps(existing_manifest["snapshots"]))
+    previous_id = existing_manifest.get("snapshot_id")
+    if isinstance(previous_id, str) and previous_id != snapshot_id:
+        previous_snapshots[previous_id] = json.loads(
+            json.dumps(_snapshot_record(existing_manifest))
+        )
+    previous_snapshots.pop(snapshot_id, None)
+
     updated["schema_version"] = 2
     updated["snapshot_id"] = snapshot_id
     if tinytex_version is not None:
@@ -251,6 +284,10 @@ def build_updated_manifest(
     updated["asset_base_url"] = (
         asset_base_url.rstrip("/") if asset_base_url is not None else None
     )
+    if previous_snapshots:
+        updated["snapshots"] = previous_snapshots
+    else:
+        updated.pop("snapshots", None)
     # Validate against texMini's authoritative runtime manifest parser before writing.
     _parse_runtime_manifest(updated)
     return updated

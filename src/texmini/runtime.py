@@ -43,6 +43,13 @@ RUNTIME_ASSET_FORMATS = {
     "linuxmusl-x86_64": "tar.xz",
     "windows-x86_64": "windows-sfx",
 }
+ALLOWED_ASSET_FORMATS = {
+    "darwin": frozenset({"tar.xz"}),
+    "linux-x86_64": frozenset({"tar.xz"}),
+    "linux-arm64": frozenset({"tar.xz"}),
+    "linuxmusl-x86_64": frozenset({"tar.xz"}),
+    "windows-x86_64": frozenset({"windows-sfx", "tar.xz"}),
+}
 _TEXLIVE_ARCH_SUFFIXES = frozenset(
     {
         "aarch64-linux",
@@ -105,10 +112,20 @@ class RuntimeManifest:
     tlpdb_sha256: str | None = None
     tlpdb_path: str = DEFAULT_TLPDB_PATH
     asset_base_url: str | None = None
+    historical_snapshots: Mapping[str, "RuntimeManifest"] = MappingProxyType({})
 
     def __post_init__(self) -> None:
         if not self.snapshot_id:
             object.__setattr__(self, "snapshot_id", f"tl-{self.tinytex_version}")
+
+    def snapshot(self, snapshot_id: str) -> "RuntimeManifest | None":
+        if snapshot_id == self.snapshot_id:
+            return self
+        return self.historical_snapshots.get(snapshot_id)
+
+    @property
+    def known_snapshots(self) -> tuple[str, ...]:
+        return (self.snapshot_id, *sorted(self.historical_snapshots))
 
 
 def _validate_https_url(value: object, label: str, invalid) -> str:
@@ -127,15 +144,28 @@ def _validate_https_url(value: object, label: str, invalid) -> str:
     return value
 
 
-def _parse_runtime_manifest(data: object) -> RuntimeManifest:
-    def invalid(detail: str) -> TexMiniError:
-        return TexMiniError(f"Error: Invalid TinyTeX runtime manifest: {detail}.")
+def _expected_asset_filenames(tinytex_version: str, key: str, asset_format: str) -> tuple[str, ...]:
+    if key == "windows-x86_64":
+        if asset_format == "windows-sfx":
+            return (f"TinyTeX-1-windows-v{tinytex_version}.exe",)
+        if asset_format == "tar.xz":
+            return (
+                f"TinyTeX-1-windows-x86_64-v{tinytex_version}.tar.xz",
+                f"TinyTeX-1-windows-v{tinytex_version}.tar.xz",
+            )
+        return ()
+    return (f"TinyTeX-1-{key}-v{tinytex_version}.tar.xz",)
 
+
+def _parse_snapshot_entry(
+    data: object,
+    *,
+    schema_version: int,
+    invalid,
+    expected_snapshot_id: str | None = None,
+) -> RuntimeManifest:
     if not isinstance(data, dict):
-        raise invalid("unsupported schema")
-    schema_version = data.get("schema_version")
-    if schema_version not in {1, 2}:
-        raise invalid("unsupported schema")
+        raise invalid("snapshot entry must be an object")
     tinytex_version = data.get("tinytex_version")
     if not isinstance(tinytex_version, str) or re.fullmatch(
         r"[0-9]{4}\.[0-9]{2}", tinytex_version
@@ -143,14 +173,18 @@ def _parse_runtime_manifest(data: object) -> RuntimeManifest:
         raise invalid("tinytex_version must use YYYY.MM")
     repository = _validate_https_url(data.get("repository"), "repository", invalid)
 
-    if schema_version == 2:
-        snapshot_id = data.get("snapshot_id")
+    if schema_version >= 2:
+        snapshot_id = data.get("snapshot_id", expected_snapshot_id)
         if (
             not isinstance(snapshot_id, str)
             or SNAPSHOT_ID_PATTERN.fullmatch(snapshot_id) is None
             or ".." in snapshot_id
         ):
             raise invalid("snapshot_id must be a safe identifier")
+        if expected_snapshot_id is not None and snapshot_id != expected_snapshot_id:
+            raise invalid(
+                f"snapshot entry key '{expected_snapshot_id}' does not match snapshot_id '{snapshot_id}'"
+            )
         tlpdb_sha256 = data.get("tlpdb_sha256")
         if tlpdb_sha256 is not None and (
             not isinstance(tlpdb_sha256, str)
@@ -178,21 +212,12 @@ def _parse_runtime_manifest(data: object) -> RuntimeManifest:
 
     raw_assets = data.get("assets")
     if not isinstance(raw_assets, dict) or set(raw_assets) != set(
-        RUNTIME_ASSET_FORMATS
+        ALLOWED_ASSET_FORMATS
     ):
         raise invalid("asset keys do not exactly match supported platforms")
 
-    expected_filenames = {
-        "darwin": f"TinyTeX-1-darwin-v{tinytex_version}.tar.xz",
-        "linux-x86_64": f"TinyTeX-1-linux-x86_64-v{tinytex_version}.tar.xz",
-        "linux-arm64": f"TinyTeX-1-linux-arm64-v{tinytex_version}.tar.xz",
-        "linuxmusl-x86_64": (
-            f"TinyTeX-1-linuxmusl-x86_64-v{tinytex_version}.tar.xz"
-        ),
-        "windows-x86_64": f"TinyTeX-1-windows-v{tinytex_version}.exe",
-    }
     assets: dict[str, RuntimeAsset] = {}
-    for key, expected_format in RUNTIME_ASSET_FORMATS.items():
+    for key, allowed_formats in ALLOWED_ASSET_FORMATS.items():
         raw_asset = raw_assets[key]
         if not isinstance(raw_asset, dict):
             raise invalid(f"{key} asset must be an object")
@@ -201,12 +226,13 @@ def _parse_runtime_manifest(data: object) -> RuntimeManifest:
         filename = raw_asset["filename"]
         digest = raw_asset["sha256"]
         asset_format = raw_asset["format"]
-        if filename != expected_filenames[key]:
+        if asset_format not in allowed_formats:
+            expected_list = " or ".join(sorted(allowed_formats))
+            raise invalid(f"{key} format must be {expected_list}")
+        if filename not in _expected_asset_filenames(tinytex_version, key, asset_format):
             raise invalid(f"{key} filename does not match the pinned version")
         if not isinstance(digest, str) or SHA256_PATTERN.fullmatch(digest) is None:
             raise invalid(f"{key} sha256 must be 64 lowercase hexadecimal digits")
-        if asset_format != expected_format:
-            raise invalid(f"{key} format must be {expected_format}")
         assets[key] = RuntimeAsset(filename, digest, asset_format)
 
     return RuntimeManifest(
@@ -219,6 +245,100 @@ def _parse_runtime_manifest(data: object) -> RuntimeManifest:
         tlpdb_path=tlpdb_path,
         asset_base_url=asset_base_url,
     )
+
+
+def _parse_runtime_manifest(data: object) -> RuntimeManifest:
+    def invalid(detail: str) -> TexMiniError:
+        return TexMiniError(f"Error: Invalid TinyTeX runtime manifest: {detail}.")
+
+    if not isinstance(data, dict):
+        raise invalid("unsupported schema")
+    schema_version = data.get("schema_version")
+    if schema_version not in {1, 2, 3}:
+        raise invalid("unsupported schema")
+
+    if schema_version == 3:
+        default_id = data.get("default_snapshot")
+        if (
+            not isinstance(default_id, str)
+            or SNAPSHOT_ID_PATTERN.fullmatch(default_id) is None
+            or ".." in default_id
+        ):
+            raise invalid("default_snapshot must be a safe identifier")
+        raw_snapshots = data.get("snapshots")
+        if not isinstance(raw_snapshots, dict) or default_id not in raw_snapshots:
+            raise invalid("snapshots must be an object containing default_snapshot")
+        parsed_all = {
+            sid: _parse_snapshot_entry(
+                entry,
+                schema_version=3,
+                invalid=invalid,
+                expected_snapshot_id=sid,
+            )
+            for sid, entry in raw_snapshots.items()
+        }
+        primary = parsed_all[default_id]
+        historical = {sid: entry for sid, entry in parsed_all.items() if sid != default_id}
+        return RuntimeManifest(
+            schema_version=3,
+            tinytex_version=primary.tinytex_version,
+            repository=primary.repository,
+            assets=primary.assets,
+            snapshot_id=primary.snapshot_id,
+            tlpdb_sha256=primary.tlpdb_sha256,
+            tlpdb_path=primary.tlpdb_path,
+            asset_base_url=primary.asset_base_url,
+            historical_snapshots=MappingProxyType(historical),
+        )
+
+    primary = _parse_snapshot_entry(data, schema_version=schema_version, invalid=invalid)
+    raw_snapshots = data.get("snapshots")
+    if raw_snapshots is None:
+        return primary
+    if schema_version < 2 or not isinstance(raw_snapshots, dict):
+        raise invalid("snapshots must be an object")
+    historical: dict[str, RuntimeManifest] = {}
+    for sid, entry in raw_snapshots.items():
+        if (
+            not isinstance(sid, str)
+            or SNAPSHOT_ID_PATTERN.fullmatch(sid) is None
+            or ".." in sid
+        ):
+            raise invalid("snapshot key must be a safe identifier")
+        parsed_entry = _parse_snapshot_entry(
+            entry,
+            schema_version=schema_version,
+            invalid=invalid,
+            expected_snapshot_id=sid,
+        )
+        if sid == primary.snapshot_id:
+            if parsed_entry != primary:
+                raise invalid(
+                    f"snapshots[{sid!r}] disagrees with top-level default snapshot"
+                )
+            continue
+        historical[sid] = parsed_entry
+    return RuntimeManifest(
+        schema_version=primary.schema_version,
+        tinytex_version=primary.tinytex_version,
+        repository=primary.repository,
+        assets=primary.assets,
+        snapshot_id=primary.snapshot_id,
+        tlpdb_sha256=primary.tlpdb_sha256,
+        tlpdb_path=primary.tlpdb_path,
+        asset_base_url=primary.asset_base_url,
+        historical_snapshots=MappingProxyType(historical),
+    )
+
+
+def resolve_snapshot_manifest(
+    snapshot_id: str | None, manifest: RuntimeManifest | None = None
+) -> RuntimeManifest | None:
+    """Return the manifest entry for ``snapshot_id`` (default or historical), or None."""
+    base = manifest if manifest is not None else load_runtime_manifest()
+    if snapshot_id is None:
+        return base
+    return base.snapshot(snapshot_id)
 
 
 @lru_cache(maxsize=1)
@@ -279,7 +399,10 @@ def runtime_supports_layout_hook(root: Path) -> bool:
     if metadata is None:
         return False
     try:
-        manifest = load_runtime_manifest()
+        sid = metadata.get("snapshot_id")
+        manifest = resolve_snapshot_manifest(sid if isinstance(sid, str) else None)
+        if manifest is None:
+            return False
         platform_key = str(metadata["platform"])
         asset = manifest.assets[platform_key]
     except (KeyError, TypeError, ValueError):
@@ -657,6 +780,7 @@ def install_tinytex_runtime(
     announce_existing: bool = False,
     *,
     source=None,
+    manifest: RuntimeManifest | None = None,
 ) -> None:
     import tempfile
 
@@ -671,7 +795,7 @@ def install_tinytex_runtime(
         return
 
     _maybe_report_legacy_runtime(root, reporter)
-    manifest = load_runtime_manifest()
+    manifest = manifest if manifest is not None else load_runtime_manifest()
     try:
         asset = manifest.assets[platform_key]
     except KeyError as error:
@@ -934,8 +1058,20 @@ def tlmgr_search_candidates(output: str) -> list[tuple[str, str]]:
     return candidates
 
 
+_NON_RUNTIME_TEXMF_PREFIXES = ("texmf-dist/doc/", "texmf-dist/source/")
+
+
+def _is_runtime_texmf_path(path: str) -> bool:
+    normalized = path.replace("\\", "/").lstrip("/")
+    return not normalized.startswith(_NON_RUNTIME_TEXMF_PREFIXES)
+
+
 def package_from_tlmgr_search(output: str) -> str | None:
-    packages = {package for package, _ in tlmgr_search_candidates(output)}
+    packages = {
+        package
+        for package, path in tlmgr_search_candidates(output)
+        if _is_runtime_texmf_path(path)
+    }
     return next(iter(packages)) if len(packages) == 1 else None
 
 
@@ -974,7 +1110,8 @@ def _packages_for_searched_files(
         packages = {
             package
             for package, path in candidates
-            if path.replace("\\", "/").endswith(f"/{normalized}")
+            if _is_runtime_texmf_path(path)
+            and path.replace("\\", "/").endswith(f"/{normalized}")
         }
         if len(packages) == 1:
             resolved[file_name] = next(iter(packages))

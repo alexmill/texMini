@@ -1,0 +1,33 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{booktabs}
+\usepackage[round]{natbib}
+\usepackage{hyperref}
+
+\title{Custom Build Layout via Project \texttt{latexmkrc}}
+\author{Edsger Dijkstra}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\section{Separated Build Directories}
+This project configures \texttt{\$out\_dir}, \texttt{\$aux\_dir}, and \texttt{\$jobname} in its local \texttt{latexmkrc} file \citep{dijkstra1968}.
+
+\begin{table}[htbp]
+\centering
+\caption{Configured Output Layout}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Setting & Value \\
+\midrule
+Output directory & \texttt{build/} \\
+Auxiliary directory & \texttt{aux/} \\
+Job name & \texttt{manuscript} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}

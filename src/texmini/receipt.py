@@ -236,6 +236,12 @@ def read_recorded_files(layout: BuildLayout) -> RecordedFiles:
                     recorded.generated.add(path)
                 else:
                     recorded.inputs.append(path)
+    xdv_path = layout.aux_dir / f"{layout.jobname}.xdv"
+    if xdv_path.is_file():
+        from .fonts import xdv_native_font_paths
+
+        for font_path in xdv_native_font_paths(xdv_path):
+            recorded.inputs.append(absolute(font_path))
     return recorded
 
 
@@ -481,9 +487,15 @@ def parse_receipt(data: object, source_label: str = "receipt") -> Receipt:
     except TexMiniError as error:
         raise invalid(str(error).removeprefix("Error: ").rstrip(".")) from error
     jobname = string("jobname")
-    expected_jobname = receipt_jobname(args[0]) if args else PurePosixPath(document).stem
-    if jobname != expected_jobname:
-        raise invalid("jobname must match -jobname or the document name")
+    if args:
+        expected_jobname = receipt_jobname(args[0])
+        if jobname != expected_jobname:
+            raise invalid("jobname must match -jobname or the document name")
+    elif latexmkrc is None:
+        if jobname != PurePosixPath(document).stem:
+            raise invalid("jobname must match -jobname or the document name")
+    elif receipt_jobname(f"-jobname={jobname}") is None:
+        raise invalid("jobname must be a safe plain file name")
     engine = string("engine")
     if engine not in ENGINE_ARGS:
         raise invalid("engine must be pdflatex, lualatex, or xelatex")

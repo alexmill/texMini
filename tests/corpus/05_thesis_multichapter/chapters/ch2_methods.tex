@@ -1,0 +1,25 @@
+\chapter{Methodology}
+\label{ch:methods}
+
+Building on Figure~\ref{fig:overview} from Chapter~\ref{ch:intro}, we define the verification invariant:
+\begin{equation}
+  \Hash(\Closure_{\text{rebuilt}}) = \Hash(\Closure_{\text{recorded}}).
+  \label{eq:invariant}
+\end{equation}
+
+\begin{table}[htbp]
+\centering
+\caption{Verification checks in our prototype.}
+\label{tab:checks}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Check & Guarantee \\
+\midrule
+Lock digest & Exact snapshot and package revisions \\
+Input digests & Exact source tree bytes \\
+PDF digest & Byte-identical output \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:checks} and Equation~\eqref{eq:invariant} summarize our verification contract.

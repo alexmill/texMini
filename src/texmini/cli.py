@@ -28,6 +28,7 @@ Options:
   --watch           Rebuild when project files change; do not launch a viewer.
   --shell-escape    Allow the document to run external commands.
   --verbose         Show complete TeX, latexmk, and package-manager output.
+  --json            Emit one JSON build summary to stdout (progress goes to stderr).
   --no-install      Do not install missing TeX Live packages.
   --offline         With --locked: never use the network (installed runtime and store only).
   --bundle PATH     With --locked: install locked packages (and the runtime, if bundled)
@@ -96,6 +97,7 @@ def parse_args(argv: list[str]) -> CliConfig:
     container_image: str | None = None
     container_platform: str | None = None
     receipt: str | None = None
+    as_json = False
 
     index = 0
     while index < len(argv):
@@ -188,6 +190,10 @@ def parse_args(argv: list[str]) -> CliConfig:
             verbose = True
             index += 1
             continue
+        if arg == "--json":
+            as_json = True
+            index += 1
+            continue
         if arg == "--no-install":
             auto_install = False
             index += 1
@@ -242,6 +248,8 @@ def parse_args(argv: list[str]) -> CliConfig:
         )
     if container and watch:
         raise TexMiniError("Error: --container cannot be combined with --watch.")
+    if as_json and watch:
+        raise TexMiniError("Error: --json cannot be combined with --watch.")
     if receipt is not None:
         if lock or watch:
             raise TexMiniError(
@@ -275,6 +283,7 @@ def parse_args(argv: list[str]) -> CliConfig:
         container_image=container_image,
         container_platform=container_platform,
         receipt=receipt,
+        as_json=as_json,
     )
 
 
@@ -376,6 +385,9 @@ def _stderr_reporter_class():
     class StderrReporter(Reporter):
         def status(self, message: str) -> None:
             print(message, file=sys.stderr, flush=True)
+
+        def stream_output(self, chunk: str) -> None:
+            print(chunk, end="", file=sys.stderr, flush=True)
 
     return StderrReporter
 
@@ -636,7 +648,11 @@ def _main(argv: list[str] | None = None) -> int:
         print(__version__)
         return 0
 
-    from .build import report_build_result
+    from .build import (
+        compile_error_json_payload,
+        report_build_result,
+        report_build_result_json,
+    )
     from .model import TexMiniError
     from .project import (
         check_bibliography,
@@ -650,10 +666,22 @@ def _main(argv: list[str] | None = None) -> int:
     clear_source_cache()
 
     started_at = monotonic()
-    reporter = Reporter("--verbose" in argv)
+    as_json = "--json" in argv
+    reporter = (
+        _stderr_reporter_class()("--verbose" in argv)
+        if as_json
+        else Reporter("--verbose" in argv)
+    )
+    detected_tex_file: str | None = None
+    engine: str | None = None
     try:
         config = parse_args(argv)
-        reporter = Reporter(config.verbose)
+        as_json = config.as_json
+        reporter = (
+            _stderr_reporter_class()(config.verbose)
+            if as_json
+            else Reporter(config.verbose)
+        )
         if not config.container and os.environ.get("TEXMINI_CONTAINER_PLATFORM"):
             # Inside texMini's image: refuse to build on another platform than
             # the host required (an engine that ignored --platform).
@@ -710,14 +738,41 @@ def _main(argv: list[str] | None = None) -> int:
             **backend_kwargs,
         )
     except TexMiniError as error:
-        reporter.error(str(error))
         from .model import FailureKind
 
-        if getattr(error, "kind", None) == FailureKind.CONTAINER_PLATFORM:
+        error_kind = getattr(error, "kind", None)
+        exit_code = 1
+        if error_kind == FailureKind.CONTAINER_PLATFORM:
             from .container import EXIT_CONTAINER_PLATFORM
 
-            return EXIT_CONTAINER_PLATFORM
-        return 1
+            exit_code = EXIT_CONTAINER_PLATFORM
+        if as_json:
+            import json
+
+            payload = compile_error_json_payload(
+                returncode=exit_code,
+                elapsed_seconds=monotonic() - started_at,
+                engine=engine,
+                tex_file=detected_tex_file,
+                message=str(error),
+                failure_kind=error_kind,
+            )
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            reporter.error(str(error))
+        return exit_code
+
+    if as_json:
+        import json
+
+        exit_code, payload = report_build_result_json(
+            outcome,
+            detected_tex_file,
+            engine,
+            config.clean,
+        )
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return exit_code
 
     return report_build_result(
         outcome,

@@ -467,6 +467,21 @@ class ReportingTest(unittest.TestCase):
                 self.assertEqual(error.message,
                     'Package example Error: The requested resource "Example" cannot be found')
 
+    def test_run_command_replaces_non_utf8_bytes_from_tex_output(self) -> None:
+        import sys
+
+        for process_group in (False, True):
+            with self.subTest(process_group=process_group):
+                result = reporting.run_command(
+                    [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'ok\\xb9\\xffend\\n')"],
+                    reporter=reporting.Reporter(verbose=False),
+                    process_group=process_group,
+                )
+                self.assertEqual(result.returncode, 0)
+                self.assertIn("ok", result.stdout)
+                self.assertIn("end", result.stdout)
+                self.assertIn("\ufffd", result.stdout)
+
 
 
 if __name__ == "__main__":

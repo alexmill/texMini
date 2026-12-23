@@ -1,0 +1,85 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{microtype}
+\usepackage{subcaption}
+\usepackage{tikz}
+\usepackage{hyperref}
+
+\title{Deterministic Build Orchestration for Reproducible Technical Manuscripts}
+\author{
+  \IEEEauthorblockN{Ada Lovelace\IEEEauthorrefmark{1} and Grace Hopper\IEEEauthorrefmark{2}}
+  \IEEEauthorblockA{\IEEEauthorrefmark{1}Department of Systems Engineering, Analytical Institute\\
+  Email: ada@example.org}
+  \IEEEauthorblockA{\IEEEauthorrefmark{2}Compiler Verification Laboratory, Maritime University\\
+  Email: grace@example.org}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Scientific manuscripts rely on complex multi-pass typesetting pipelines whose output can drift silently across machines and TeX Live releases. We analyze a content-addressed view architecture that isolates package closures while preserving native compilation ergonomics.
+\end{abstract}
+
+\begin{IEEEkeywords}
+reproducibility, typesetting, content-addressed storage, build systems
+\end{IEEEkeywords}
+
+\section{Introduction}
+Reproducing published PDFs requires pinning both document sources and the exact TeX macro closure~\cite{knuth1984,lamport1994}. Prior empirical studies highlight how rolling CTAN updates alter line breaks and hyphenation~\cite{mittelbach2023}.
+
+\section{System Model}
+Let $\mathcal{P}$ denote the finite set of locked TeX Live packages with revision map $r : \mathcal{P} \to \mathbb{N}$. The effective view digest $H(\mathcal{P})$ is defined by:
+\begin{equation}
+  H(\mathcal{P}) = \operatorname{SHA256}\!\left(\bigoplus_{p \in \mathcal{P}} \langle p, r(p), \sigma(p) \rangle\right),
+  \label{eq:view-hash}
+\end{equation}
+where $\sigma(p)$ is the SHA-512 container digest pinned in the frozen database. Equation~\eqref{eq:view-hash} guarantees isolation across concurrent projects.
+
+\begin{table}[!t]
+\centering
+\caption{Measured Overhead Across Compilation Stages}
+\label{tab:overhead}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Stage & Median (ms) & Deterministic \\
+\midrule
+Manifest load & 1.2 & Yes \\
+View composition & 38.4 & Yes \\
+Receipt hashing & 6.7 & Yes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\begin{subfigure}[b]{0.46\linewidth}
+\centering
+\begin{tikzpicture}[scale=0.7]
+  \draw[thick] (0,0) rectangle (2.6,1.2) node[midway] {Lockfile};
+\end{tikzpicture}
+\caption{Pinned inputs.}
+\label{fig:sub-a}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.46\linewidth}
+\centering
+\begin{tikzpicture}[scale=0.7]
+  \draw[thick,rounded corners] (0,0) rectangle (2.6,1.2) node[midway] {Receipt};
+\end{tikzpicture}
+\caption{Verified output.}
+\label{fig:sub-b}
+\end{subfigure}
+\caption{Artifact flow from Figure~\ref{fig:sub-a} to Figure~\ref{fig:sub-b}, matching Table~\ref{tab:overhead}.}
+\label{fig:flow}
+\end{figure}
+
+\section{Conclusion}
+As summarized in Table~\ref{tab:overhead} and Figure~\ref{fig:flow}, isolated views combine fast incremental builds with byte-identical verification.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+\end{document}

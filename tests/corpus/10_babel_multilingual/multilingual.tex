@@ -1,0 +1,32 @@
+\documentclass[11pt]{article}
+\usepackage[T2A,LGR,T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[greek,russian,ngerman,french,english]{babel}
+
+\title{Multilingual Typesetting with Babel}
+\author{Jean-Fran\c{c}ois Champollion}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\section{European and Non-Latin Scripts}
+English is the main document language.
+
+\medskip
+\noindent\textbf{French:}
+\foreignlanguage{french}{La reproductibilit\'e scientifique exige des environnements d\'eterministes.}
+
+\medskip
+\noindent\textbf{German (ngerman):}
+\foreignlanguage{ngerman}{Reproduzierbare Schriftsatzumgebungen sichern langfristige Nachvollziehbarkeit.}
+
+\medskip
+\noindent\textbf{Greek (LGR):}
+\foreignlanguage{greek}{Η μαθηματική απόδειξη απαιτεί ακρίβεια.}
+
+\medskip
+\noindent\textbf{Russian (T2A):}
+\foreignlanguage{russian}{Воспроизводимость научных публикаций требует фиксации зависимостей.}
+
+\end{document}

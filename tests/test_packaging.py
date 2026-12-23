@@ -108,6 +108,7 @@ class PackagingTest(unittest.TestCase):
                 names = distribution.getnames()
 
         self.assertFalse(any("/benchmarks/results/" in name for name in names))
+        self.assertFalse(any("/tests/corpus/" in name for name in names))
         self.assertFalse(any("/tests/local/" in name for name in names))
         self.assertFalse(any("/output/" in name for name in names))
         self.assertFalse(any("/examples/" in name for name in names))

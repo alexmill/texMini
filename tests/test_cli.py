@@ -325,6 +325,199 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result, 0)
         install.assert_called_once_with(True)
 
+    def test_json_compile_success_keeps_stdout_pure_and_emits_schema(self) -> None:
+        import hashlib
+        import json
+
+        expected_keys = {
+            "schema_version",
+            "ok",
+            "returncode",
+            "engine",
+            "tex_file",
+            "pdf_path",
+            "pdf_sha256",
+            "log_path",
+            "elapsed_seconds",
+            "pdf_changed",
+            "failure_kind",
+            "primary_error",
+            "warnings",
+            "host_leaks",
+            "lockfile",
+            "receipt",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            previous = Path.cwd()
+            try:
+                os.chdir(directory)
+                Path("paper.tex").write_text("\\documentclass{article}\\begin{document}Hi\\end{document}\n", encoding="utf-8")
+                Path("paper.pdf").write_bytes(b"%PDF-1.5 hello\n")
+                Path("paper.log").write_text("This is pdfTeX\n", encoding="utf-8")
+                lock_p = Path("texmini.lock")
+                receipt_p = Path("paper.receipt.json")
+                lock_p.write_text("{}\n", encoding="utf-8")
+                receipt_p.write_text("{}\n", encoding="utf-8")
+
+                def fake_backend(engine, auto_install, verbose, tex_file, args, started, reporter, **kwargs):
+                    reporter.status("Compiling paper.tex...")
+                    reporter.stream_output("verbose transcript line\n")
+                    return model.BuildOutcome(
+                        0,
+                        0.42,
+                        True,
+                        layout=model.BuildLayout.beside_source(tex_file),
+                        lockfile_written=lock_p.resolve(),
+                        receipt_written=receipt_p.resolve(),
+                    )
+
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    patch("texmini.cli.run_tinytex_backend", side_effect=fake_backend),
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    code = cli.main(["--json", "--verbose", "paper.tex"])
+            finally:
+                os.chdir(previous)
+
+        self.assertEqual(code, 0)
+        self.assertIn("Compiling paper.tex...", err.getvalue())
+        self.assertIn("verbose transcript line", err.getvalue())
+        data = json.loads(out.getvalue())
+        self.assertEqual(set(data), expected_keys)
+        self.assertEqual(data["schema_version"], 1)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["returncode"], 0)
+        self.assertEqual(data["engine"], "pdflatex")
+        self.assertEqual(data["tex_file"], "paper.tex")
+        self.assertEqual(data["pdf_path"], "paper.pdf")
+        self.assertEqual(data["pdf_sha256"], hashlib.sha256(b"%PDF-1.5 hello\n").hexdigest())
+        self.assertEqual(data["log_path"], "paper.log")
+        self.assertTrue(data["pdf_changed"])
+        self.assertIsNone(data["failure_kind"])
+        self.assertIsNone(data["primary_error"])
+        self.assertEqual(data["warnings"], [])
+        self.assertEqual(data["host_leaks"], [])
+        self.assertEqual(data["lockfile"], "texmini.lock")
+        self.assertEqual(data["receipt"], "paper.receipt.json")
+
+    def test_json_compile_covers_tex_failure_incomplete_pdf_lock_drift_and_hermetic_violation(self) -> None:
+        import json
+
+        cases = [
+            (
+                "tex_failure",
+                model.BuildOutcome(
+                    12,
+                    0.31,
+                    False,
+                    failure_kind=model.FailureKind.ORDINARY,
+                    primary_error=model.PrimaryError("Undefined control sequence", "paper.tex", 9),
+                ),
+                "This is pdfTeX\n",
+                12,
+                "ordinary",
+                {"file": "paper.tex", "line": 9, "message": "Undefined control sequence"},
+                [],
+            ),
+            (
+                "incomplete_pdf",
+                model.BuildOutcome(0, 0.25, True),
+                "LaTeX Warning: There were undefined citations.\n",
+                1,
+                "incomplete_pdf",
+                None,  # checked separately for message
+                [],
+            ),
+            (
+                "lock_drift",
+                model.BuildOutcome(
+                    1,
+                    0.18,
+                    False,
+                    failure_kind=model.FailureKind.LOCK_DRIFT,
+                    missing_files=("lipsum.sty",),
+                    primary_error=model.PrimaryError("lipsum.sty is missing"),
+                ),
+                "log\n",
+                1,
+                "lock_drift",
+                {"file": None, "line": None, "message": "lipsum.sty is missing"},
+                [],
+            ),
+            (
+                "hermetic_violation",
+                model.BuildOutcome(
+                    1,
+                    0.22,
+                    True,
+                    failure_kind=model.FailureKind.HERMETIC_VIOLATION,
+                    primary_error=model.PrimaryError(
+                        "Hermetic locked build rejected: Loaded OS system font outside managed runtime: /System/Library/Fonts/Arial.ttf"
+                    ),
+                    host_leaks=("Loaded OS system font outside managed runtime: /System/Library/Fonts/Arial.ttf",),
+                ),
+                "log\n",
+                1,
+                "hermetic_violation",
+                {
+                    "file": None,
+                    "line": None,
+                    "message": "Hermetic locked build rejected: Loaded OS system font outside managed runtime: /System/Library/Fonts/Arial.ttf",
+                },
+                ["Loaded OS system font outside managed runtime: /System/Library/Fonts/Arial.ttf"],
+            ),
+        ]
+        for label, outcome, log_text, expected_rc, expected_kind, expected_err, expected_leaks in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                previous = Path.cwd()
+                try:
+                    os.chdir(directory)
+                    Path("paper.tex").write_text("\\documentclass{article}\\begin{document}x\\end{document}\n", encoding="utf-8")
+                    Path("paper.pdf").write_bytes(b"%PDF-1.5\n")
+                    Path("paper.log").write_text(log_text, encoding="utf-8")
+                    out, err = io.StringIO(), io.StringIO()
+                    with (
+                        patch("texmini.cli.run_tinytex_backend", return_value=outcome),
+                        redirect_stdout(out),
+                        redirect_stderr(err),
+                    ):
+                        code = cli.main(["--json", "paper.tex"])
+                finally:
+                    os.chdir(previous)
+                self.assertEqual(code, expected_rc)
+                data = json.loads(out.getvalue())
+                self.assertFalse(data["ok"])
+                self.assertEqual(data["returncode"], expected_rc)
+                self.assertEqual(data["failure_kind"], expected_kind)
+                self.assertEqual(data["host_leaks"], expected_leaks)
+                if expected_err is not None:
+                    self.assertEqual(data["primary_error"], expected_err)
+                else:
+                    self.assertIn("missing document content", data["primary_error"]["message"])
+                    self.assertEqual(data["warnings"], ["LaTeX Warning: There were undefined citations."])
+                    self.assertIsNotNone(data["pdf_sha256"])
+
+    def test_json_compile_emits_single_json_object_on_usage_or_missing_file_error(self) -> None:
+        import json
+
+        for argv in (
+            ["--json", "--watch", "paper.tex"],
+            ["--json", "does-not-exist.tex"],
+            ["--json", "--engine", "invalid", "paper.tex"],
+        ):
+            with self.subTest(argv=argv):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = cli.main(argv)
+                self.assertEqual(code, 1)
+                data = json.loads(out.getvalue())
+                self.assertEqual(data["schema_version"], 1)
+                self.assertFalse(data["ok"])
+                self.assertEqual(data["returncode"], 1)
+                self.assertIsNotNone(data["primary_error"]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -487,6 +487,23 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(project.babel_language_candidates(log),
                              ["english.ldf", "polutonikogreek.ldf"])
 
+    def test_utf8_encoding_candidates_requires_unicode_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "paper.log"
+            log.write_text(
+                "Now handling font encoding LGR ...\n"
+                "... no UTF-8 mapping file for font encoding LGR\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(project.utf8_encoding_candidates(log), [])
+            log.write_text(
+                "Now handling font encoding LGR ...\n"
+                "... no UTF-8 mapping file for font encoding LGR\n"
+                "LaTeX Error: Unicode character Η (U+0397) not set up for use with LaTeX.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(project.utf8_encoding_candidates(log), ["lgrenc.dfu"])
+
 
 
 if __name__ == "__main__":

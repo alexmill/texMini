@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import lzma
 import tempfile
 import unittest
@@ -163,6 +164,27 @@ class ExcludeDocSrcTest(unittest.TestCase):
             }
             self.assertEqual(excludes["archive"], sync_tlnet_snapshot.DOC_SRC_GLOBS)
             self.assertEqual(excludes["tlpkg"], ())
+
+    def test_build_updated_manifest_preserves_previous_snapshot_in_registry(self) -> None:
+        existing = json.loads(sync_tlnet_snapshot.DEFAULT_MANIFEST.read_text(encoding="utf-8"))
+        updated = sync_tlnet_snapshot.build_updated_manifest(
+            existing,
+            snapshot_id="tl-2027.01",
+            tinytex_version=None,
+            repository_url="https://tmnet.alexmiller.phd/snapshots/tl-2027.01/tlnet",
+            tlpdb_sha256="a" * 64,
+            tlpdb_path=runtime.DEFAULT_TLPDB_PATH,
+            asset_base_url="https://tmnet.alexmiller.phd/snapshots/tl-2027.01/tinytex",
+        )
+        self.assertEqual(updated["snapshot_id"], "tl-2027.01")
+        self.assertIn("snapshots", updated)
+        self.assertIn("tl-2026.08", updated["snapshots"])
+        self.assertEqual(
+            updated["snapshots"]["tl-2026.08"]["tlpdb_sha256"],
+            existing["tlpdb_sha256"],
+        )
+        parsed = runtime._parse_runtime_manifest(updated)
+        self.assertEqual(parsed.known_snapshots, ("tl-2027.01", "tl-2026.08"))
 
 
 if __name__ == "__main__":

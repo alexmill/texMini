@@ -1,0 +1,18 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage[round,authoryear]{natbib}
+\usepackage{hyperref}
+
+\title{Author-Year Citations with natbib and BibTeX}
+\author{Claude Shannon}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\section{Citations}
+Parenthetical citations \citep{turing1936,church1936} complement textual citations by \citet{turing1936}. In \citeyear{church1936}, \citeauthor{church1936} formalized lambda definability.
+
+\bibliographystyle{unsrtnat}
+\bibliography{refs}
+\end{document}

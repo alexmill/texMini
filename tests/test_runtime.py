@@ -685,8 +685,8 @@ class RuntimeTest(unittest.TestCase):
         result = SimpleNamespace(
             returncode=0,
             stdout=(
-                "runtime-package: texmf-dist/tex/latex/pkg/custom.sty\n"
-                "source-package: texmf-dist/source/latex/pkg/custom.sty\n"
+                "runtime-package-a: texmf-dist/tex/latex/pkg-a/custom.sty\n"
+                "runtime-package-b: texmf-dist/tex/latex/pkg-b/custom.sty\n"
             ),
         )
         with tempfile.TemporaryDirectory() as directory:
@@ -703,6 +703,40 @@ class RuntimeTest(unittest.TestCase):
             self.assertFalse(cache.exists())
 
         self.assertIsNone(runtime.package_from_tlmgr_search(result.stdout))
+
+    def test_doc_and_source_copies_do_not_make_runtime_package_ambiguous(self) -> None:
+        result = SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "fancyhdr: texmf-dist/tex/latex/fancyhdr/fancyhdr.sty\n"
+                "pdftex: texmf-dist/doc/pdftex/tests/16-nolink-special/fancyhdr.sty\n"
+                "ieeetran: texmf-dist/tex/latex/ieeetran/IEEEtran.cls\n"
+                "xtuthesis: texmf-dist/doc/latex/xtuthesis/reference/IEEEtran.cls\n"
+                "pkg-a: texmf-dist/tex/latex/pkg-a/demo.sty\n"
+                "pkg-b: texmf-dist/source/latex/pkg-b/demo.sty\n"
+            ),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "map.json"
+            with (
+                patch("texmini.runtime.managed_tool", return_value="/managed/tlmgr"),
+                patch("texmini.runtime.run_command", return_value=result),
+            ):
+                resolved = runtime.resolve_tinytex_packages(
+                    Path("TinyTeX"),
+                    ["fancyhdr.sty", "IEEEtran.cls", "demo.sty"],
+                    cache,
+                    env={},
+                )
+
+            self.assertEqual(
+                resolved,
+                {
+                    "fancyhdr.sty": "fancyhdr",
+                    "IEEEtran.cls": "ieeetran",
+                    "demo.sty": "pkg-a",
+                },
+            )
 
     def test_search_chunks_bound_file_count(self) -> None:
         names = [f"package-{index}.sty" for index in range(65)]

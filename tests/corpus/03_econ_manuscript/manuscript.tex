@@ -1,0 +1,85 @@
+\documentclass[12pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{threeparttable}
+\usepackage{dcolumn}
+\usepackage{pdflscape}
+\usepackage{tikz}
+\usepackage[round]{natbib}
+\usepackage{hyperref}
+
+\newcolumntype{d}[1]{D{.}{.}{#1}}
+
+\title{Algorithmic Pricing and Inventory Dynamics in Multi-Channel Markets}
+\author{Kenneth Arrow\thanks{Department of Economics. Correspondence: arrow@example.edu.}}
+\date{January 2026}
+
+\begin{document}
+\maketitle
+\doublespacing
+
+\begin{abstract}
+\singlespacing
+We study the welfare impact of algorithmic repricing rules in a panel of retail categories. Using a difference-in-differences design, we estimate an average price dispersion reduction of 4.2\% with negligible stockout effects.
+\end{abstract}
+
+\section{Introduction}
+Empirical work in industrial organization emphasizes transparent empirical tables and replication packages \citep{angrist2009,imbens2015}. Section~\ref{sec:results} presents our baseline estimates in Table~\ref{tab:mainreg} and robustness checks in Table~\ref{tab:landscape}.
+
+\section{Empirical Results}
+\label{sec:results}
+We estimate the two-way fixed effects specification:
+\begin{equation}
+  Y_{it} = \alpha_i + \gamma_t + \beta D_{it} + X_{it}'\delta + \varepsilon_{it}.
+  \label{eq:twfe}
+\end{equation}
+
+\input{tables/reg_table}
+
+Figure~\ref{fig:event} illustrates the pre-trends and dynamic treatment path estimated from Equation~\eqref{eq:twfe}.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1.4cm,y=1.2cm]
+  \draw[->] (-2.5,0) -- (3.5,0) node[right] {$t$};
+  \draw[->] (0,-1.2) -- (0,1.6) node[above] {$\hat{\beta}_t$};
+  \draw[dashed,gray] (-0.5,-1.1) -- (-0.5,1.5);
+  \foreach \x/\y in {-2/0.05, -1/-0.04, 0/0.42, 1/0.78, 2/0.91, 3/0.88} {
+    \fill (\x,\y) circle (2pt);
+    \draw (\x,\y-0.18) -- (\x,\y+0.18);
+  }
+\end{tikzpicture}
+\caption{Event-study coefficients with 95\% confidence intervals.}
+\label{fig:event}
+\end{figure}
+
+\begin{landscape}
+\begin{table}[htbp]
+\centering
+\singlespacing
+\begin{threeparttable}
+\caption{Heterogeneity Across Product Categories (Landscape Robustness Table)}
+\label{tab:landscape}
+\begin{tabular}{l d{2.3} d{2.3} d{2.3} d{2.3}}
+\toprule
+Category & \multicolumn{1}{c}{Electronics} & \multicolumn{1}{c}{Apparel} & \multicolumn{1}{c}{Home Goods} & \multicolumn{1}{c}{Groceries} \\
+\midrule
+Algorithmic Repricing & -0.048^{***} & -0.031^{**} & -0.044^{***} & -0.019^{*} \\
+ & (0.009) & (0.012) & (0.011) & (0.010) \\
+Observations & \multicolumn{1}{c}{12,410} & \multicolumn{1}{c}{9,820} & \multicolumn{1}{c}{11,050} & \multicolumn{1}{c}{15,200} \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}
+\footnotesize
+\item \textit{Notes:} Standard errors clustered by firm in parentheses. $^{***}p<0.01$, $^{**}p<0.05$, $^{*}p<0.10$.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+\end{landscape}
+
+\singlespacing
+\bibliographystyle{apalike}
+\bibliography{refs}
+\end{document}
