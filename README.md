@@ -120,6 +120,7 @@ Choosing real TeX Live comes with deliberate tradeoffs: unlike single-binary too
 | System | Existing LaTeX projects | Reproducibility & package model | Main tradeoff |
 | --- | --- | --- | --- |
 | **texMini** | Full `pdfLaTeX`, `LuaLaTeX`, `XeLaTeX` + `latexmk` | Frozen TeX Live snapshots, `texmini.lock`, isolated views, offline bundles, receipts, optional `--container` | Layered runtime (Python + Perl + TinyTeX); not a single native binary |
+| **[TinyTeX](https://yihui.org/tinytex/)** | Broad TeX Live compatibility | Small portable TeX Live tree; rolling CTAN via `tlmgr` | Auto-install loop is coupled to R (manual `tlmgr` from shell); no lockfiles, isolated views, or receipts |
 | **Tectonic** | Broad, within its XeTeX-derived engine | Single native binary + versioned bundles | Cannot run `pdfLaTeX`/`LuaLaTeX`, Biber, or arbitrary `latexmkrc` pipelines |
 | **TeX Live / MacTeX** | Broadest conventional compatibility | Full distribution install + manual `tlmgr` | Multi-GB footprint and rolling system-wide state |
 | **Overleaf** | Hosted TeX Live environments | Managed remotely | Remote vendor lock-in; awkward for git/CI/local agents |
