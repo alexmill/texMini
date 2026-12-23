@@ -76,7 +76,7 @@ the directory containing the TinyTeX runtime).
 
 
 def parse_args(argv: list[str]) -> CliConfig:
-    from .model import ENGINE_ARGS, CliConfig, TexMiniError
+    from .model import ENGINE_ARGS, CliConfig, InvalidArgumentsError
 
     engine = os.environ.get("TEXMINI_ENGINE")
     clean = os.environ.get("TEXMINI_CLEAN", "false").lower() == "true"
@@ -103,12 +103,12 @@ def parse_args(argv: list[str]) -> CliConfig:
     while index < len(argv):
         arg = argv[index]
         if arg == "--backend" or arg.startswith("--backend="):
-            raise TexMiniError(
+            raise InvalidArgumentsError(
                 "Error: --backend is no longer supported; texMini always uses managed TinyTeX."
             )
         if arg == "--engine":
             if index + 1 >= len(argv):
-                raise TexMiniError(
+                raise InvalidArgumentsError(
                     "Error: --engine requires pdflatex, lualatex, or xelatex."
                 )
             engine = argv[index + 1]
@@ -128,14 +128,14 @@ def parse_args(argv: list[str]) -> CliConfig:
             continue
         if arg == "--bundle":
             if index + 1 >= len(argv):
-                raise TexMiniError("Error: --bundle requires a bundle path.")
+                raise InvalidArgumentsError("Error: --bundle requires a bundle path.")
             bundle = argv[index + 1]
             index += 2
             continue
         if arg.startswith("--bundle="):
             bundle = arg.split("=", 1)[1]
             if not bundle:
-                raise TexMiniError("Error: --bundle requires a bundle path.")
+                raise InvalidArgumentsError("Error: --bundle requires a bundle path.")
             index += 1
             continue
         if arg == "--container":
@@ -145,7 +145,7 @@ def parse_args(argv: list[str]) -> CliConfig:
         if arg == "--receipt" or arg.startswith("--receipt="):
             receipt = arg.split("=", 1)[1] if "=" in arg else ""
             if arg.startswith("--receipt=") and not receipt:
-                raise TexMiniError("Error: --receipt= requires a path.")
+                raise InvalidArgumentsError("Error: --receipt= requires a path.")
             index += 1
             continue
         if arg in {"--container-image", "--container-platform"} or arg.startswith(
@@ -154,11 +154,11 @@ def parse_args(argv: list[str]) -> CliConfig:
             option, separator, value = arg.partition("=")
             if not separator:
                 if index + 1 >= len(argv):
-                    raise TexMiniError(f"Error: {option} requires a value.")
+                    raise InvalidArgumentsError(f"Error: {option} requires a value.")
                 value = argv[index + 1]
                 index += 1
             if not value:
-                raise TexMiniError(f"Error: {option} requires a value.")
+                raise InvalidArgumentsError(f"Error: {option} requires a value.")
             if option == "--container-image":
                 container_image = value
             else:
@@ -203,16 +203,16 @@ def parse_args(argv: list[str]) -> CliConfig:
             index += 1
             continue
         if arg in {"-pv", "-new-viewer", "-new-viewer-"} or arg.startswith("-view="):
-            raise TexMiniError(
+            raise InvalidArgumentsError(
                 "Error: texMini watch mode does not launch or control a PDF viewer."
             )
         if arg.startswith("-pvctimeout"):
-            raise TexMiniError(
+            raise InvalidArgumentsError(
                 "Error: latexmk preview timeout options are not supported by texMini watch mode."
             )
         if arg.endswith(".tex"):
             if tex_file is not None:
-                raise TexMiniError(
+                raise InvalidArgumentsError(
                     f"Error: Multiple .tex files specified: {tex_file} and {arg}"
                 )
             tex_file = arg
@@ -227,36 +227,36 @@ def parse_args(argv: list[str]) -> CliConfig:
         index += 1
 
     if engine is not None and engine not in ENGINE_ARGS:
-        raise TexMiniError("Error: --engine must be pdflatex, lualatex, or xelatex.")
+        raise InvalidArgumentsError("Error: --engine must be pdflatex, lualatex, or xelatex.")
     if clean and watch:
-        raise TexMiniError(
+        raise InvalidArgumentsError(
             "Error: --clean cannot be combined with --watch because watch mode retains build state."
         )
     if lock and locked:
-        raise TexMiniError("Error: --lock and --locked cannot be combined.")
+        raise InvalidArgumentsError("Error: --lock and --locked cannot be combined.")
     if lock and watch:
-        raise TexMiniError("Error: --lock cannot be combined with --watch.")
+        raise InvalidArgumentsError("Error: --lock cannot be combined with --watch.")
     if (offline or bundle is not None) and not locked:
         flag = "--bundle" if bundle is not None else "--offline"
-        raise TexMiniError(
+        raise InvalidArgumentsError(
             f"Error: {flag} requires --locked; only locked builds can run without "
             "network access."
         )
     if (container_image is not None or container_platform is not None) and not container:
-        raise TexMiniError(
+        raise InvalidArgumentsError(
             "Error: --container-image and --container-platform require --container."
         )
     if container and watch:
-        raise TexMiniError("Error: --container cannot be combined with --watch.")
+        raise InvalidArgumentsError("Error: --container cannot be combined with --watch.")
     if as_json and watch:
-        raise TexMiniError("Error: --json cannot be combined with --watch.")
+        raise InvalidArgumentsError("Error: --json cannot be combined with --watch.")
     if receipt is not None:
         if lock or watch:
-            raise TexMiniError(
+            raise InvalidArgumentsError(
                 f"Error: --receipt cannot be combined with {'--lock' if lock else '--watch'}."
             )
         if not (locked and reproducible):
-            raise TexMiniError(
+            raise InvalidArgumentsError(
                 "Error: --receipt requires --locked --reproducible; only locked "
                 "reproducible builds can be verified. Run "
                 "`texmini --locked --reproducible --receipt document.tex`."
@@ -392,11 +392,14 @@ def _stderr_reporter_class():
     return StderrReporter
 
 
+BUNDLE_JSON_SCHEMA_VERSION = 1
+
+
 def _bundle_command(args: list[str], verbose: bool) -> int:
     import json
 
     from .bundle import PLATFORM_ARCHITECTURES, create_bundle
-    from .model import TexMiniError
+    from .model import FailureKind, InvalidArgumentsError, TexMiniError
     from .reporting import Reporter
 
     _StderrReporter = _stderr_reporter_class()
@@ -408,7 +411,7 @@ def _bundle_command(args: list[str], verbose: bool) -> int:
     platforms: list[str] = []
     all_platforms = False
     include_runtime = False
-    as_json = False
+    as_json = "--json" in args
     tex_file: str | None = None
     index = 0
     try:
@@ -416,7 +419,7 @@ def _bundle_command(args: list[str], verbose: bool) -> int:
             arg = args[index]
             if arg in {"-o", "--output", "--platform"}:
                 if index + 1 >= len(args):
-                    raise TexMiniError(f"Error: {arg} requires a value.")
+                    raise InvalidArgumentsError(f"Error: {arg} requires a value.")
                 value = args[index + 1]
                 if arg == "--platform":
                     platforms.append(value)
@@ -426,8 +429,13 @@ def _bundle_command(args: list[str], verbose: bool) -> int:
                 continue
             if arg.startswith("--output="):
                 output = arg.split("=", 1)[1]
+                if not output:
+                    raise InvalidArgumentsError("Error: --output= requires a value.")
             elif arg.startswith("--platform="):
-                platforms.append(arg.split("=", 1)[1])
+                value = arg.split("=", 1)[1]
+                if not value:
+                    raise InvalidArgumentsError("Error: --platform= requires a value.")
+                platforms.append(value)
             elif arg == "--all-platforms":
                 all_platforms = True
             elif arg == "--include-runtime":
@@ -437,12 +445,12 @@ def _bundle_command(args: list[str], verbose: bool) -> int:
             elif arg.endswith(".tex") and tex_file is None:
                 tex_file = arg
             else:
-                raise TexMiniError(f"Error: Unknown bundle argument: {arg}")
+                raise InvalidArgumentsError(f"Error: Unknown bundle argument: {arg}")
             index += 1
         if tex_file is None:
-            raise TexMiniError("Error: texmini bundle requires a document.tex argument.")
+            raise InvalidArgumentsError("Error: texmini bundle requires a document.tex argument.")
         if all_platforms and platforms:
-            raise TexMiniError("Error: --platform and --all-platforms cannot be combined.")
+            raise InvalidArgumentsError("Error: --platform and --all-platforms cannot be combined.")
         selected = sorted(PLATFORM_ARCHITECTURES) if all_platforms else platforms or None
         # Progress goes to stderr when stdout carries JSON.
         reporter = _StderrReporter(verbose) if as_json else Reporter(verbose)
@@ -454,16 +462,48 @@ def _bundle_command(args: list[str], verbose: bool) -> int:
             reporter=reporter,
         )
     except TexMiniError as error:
-        print(str(error), file=sys.stderr)
+        if as_json:
+            raw_message = str(error)
+            cleaned = (
+                raw_message[len("Error: "):]
+                if raw_message.startswith("Error: ")
+                else raw_message
+            )
+            error_kind = getattr(error, "kind", None) or FailureKind.RUNTIME_ERROR
+            print(
+                json.dumps(
+                    {
+                        "bundle": None,
+                        "failure_kind": error_kind.value,
+                        "format": None,
+                        "message": cleaned,
+                        "ok": False,
+                        "output": None,
+                        "returncode": 1,
+                        "schema_version": BUNDLE_JSON_SCHEMA_VERSION,
+                        "sha256": None,
+                        "size": None,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        else:
+            print(str(error), file=sys.stderr)
         return 1
     if as_json:
         print(json.dumps(
             {
-                "output": os.fspath(result.output),
+                "bundle": result.index,
+                "failure_kind": None,
                 "format": result.format,
+                "message": None,
+                "ok": True,
+                "output": os.fspath(result.output),
+                "returncode": 0,
+                "schema_version": BUNDLE_JSON_SCHEMA_VERSION,
                 "sha256": result.sha256,
                 "size": result.size,
-                "bundle": result.index,
             },
             indent=2,
             sort_keys=True,
@@ -740,7 +780,7 @@ def _main(argv: list[str] | None = None) -> int:
     except TexMiniError as error:
         from .model import FailureKind
 
-        error_kind = getattr(error, "kind", None)
+        error_kind = getattr(error, "kind", None) or FailureKind.RUNTIME_ERROR
         exit_code = 1
         if error_kind == FailureKind.CONTAINER_PLATFORM:
             from .container import EXIT_CONTAINER_PLATFORM

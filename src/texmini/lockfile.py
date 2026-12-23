@@ -15,6 +15,7 @@ from ._download import _validate_download_url
 from .model import (
     ENGINE_ARGS,
     BuildLayout,
+    FailureKind,
     LockedPackage,
     ProjectLock,
     SourceRequirements,
@@ -152,15 +153,22 @@ def load_lockfile(path: Path) -> ProjectLock:
     if not path.is_file():
         raise TexMiniError(
             f"Error: Lockfile '{path.name}' not found beside the document ({path}). "
-            "Run 'texmini --lock <document.tex>' to create it."
+            "Run 'texmini --lock <document.tex>' to create it.",
+            kind=FailureKind.LOCK_DRIFT,
         )
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise TexMiniError(
-            f"Error: Could not read lockfile '{path}': {error}"
+            f"Error: Could not read lockfile '{path}': {error}",
+            kind=FailureKind.LOCK_DRIFT,
         ) from error
-    return parse_lockfile(data, source_label=str(path))
+    try:
+        return parse_lockfile(data, source_label=str(path))
+    except TexMiniError as error:
+        if error.kind is None:
+            error.kind = FailureKind.LOCK_DRIFT
+        raise
 
 
 def serialize_lockfile(lock: ProjectLock) -> str:

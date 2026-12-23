@@ -23,7 +23,7 @@ Supported native platforms: macOS (Apple Silicon and x86-64), Linux glibc (x86-6
 
 ## Reproducible builds, verification, and archival bundles
 
-texMini 0.8.1 pins frozen TeX Live snapshots (`tlpdb_sha256` and per-platform runtime SHA-256s) with multi-snapshot compatibility so newer releases continue to build and verify historical `texmini.lock` files.
+texMini 0.8.2 pins frozen TeX Live snapshots (`tlpdb_sha256` and per-platform runtime SHA-256s) with multi-snapshot compatibility and verified mirror failover so newer releases continue to build and verify historical `texmini.lock` files.
 
 ```bash
 uvx texmini --lock paper.tex

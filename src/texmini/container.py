@@ -98,8 +98,7 @@ class ContainerError(TexMiniError):
     """
 
     def __init__(self, message: str, kind: FailureKind = FailureKind.CONTAINER_UNAVAILABLE) -> None:
-        super().__init__(message)
-        self.kind = kind
+        super().__init__(message, kind=kind)
 
 
 # ---------------------------------------------------------------------------

@@ -1730,10 +1730,11 @@ def compile_error_json_payload(
     failure_kind: FailureKind | None = None,
 ) -> dict[str, object]:
     cleaned = message[len("Error: "):] if message.startswith("Error: ") else message
+    effective_kind = failure_kind or FailureKind.RUNTIME_ERROR
     return {
         "elapsed_seconds": round(max(0.0, elapsed_seconds), 3),
         "engine": engine,
-        "failure_kind": failure_kind.value if failure_kind is not None else None,
+        "failure_kind": effective_kind.value,
         "host_leaks": [],
         "lockfile": None,
         "log_path": None,
@@ -1765,10 +1766,11 @@ def report_build_result_json(
     if outcome.returncode != 0:
         exit_code = 1 if outcome.returncode == EXIT_RESERVED_PLATFORM else outcome.returncode
         log_path_str = layout.display_log if layout.log_path.is_file() else None
+        effective_kind = outcome.failure_kind or FailureKind.RUNTIME_ERROR
         payload: dict[str, object] = {
             "elapsed_seconds": round(max(0.0, outcome.elapsed_seconds), 3),
             "engine": engine,
-            "failure_kind": outcome.failure_kind.value if outcome.failure_kind is not None else None,
+            "failure_kind": effective_kind.value,
             "host_leaks": list(outcome.host_leaks),
             "lockfile": None,
             "log_path": log_path_str,

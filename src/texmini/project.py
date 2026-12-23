@@ -3,7 +3,12 @@ import re
 from pathlib import Path
 
 from ._trace import span
-from .model import ENGINE_ARGS, SourceRequirements, TexMiniError
+from .model import (
+    ENGINE_ARGS,
+    MissingProjectFileError,
+    SourceRequirements,
+    TexMiniError,
+)
 from .reporting import Reporter
 
 
@@ -402,7 +407,9 @@ def detect_tex_file(
     reporter = reporter or Reporter()
     if tex_file is not None:
         if not Path(tex_file).is_file():
-            raise TexMiniError(f"Error: LaTeX source file '{tex_file}' does not exist.")
+            raise MissingProjectFileError(
+                f"Error: LaTeX source file '{tex_file}' does not exist."
+            )
         return tex_file
 
     tex_files = sorted(
@@ -433,7 +440,9 @@ def detect_tex_file(
             f"Multiple .tex files found: {' '.join(tex_files)}. "
             "Please specify which file to compile."
         )
-    raise TexMiniError(f"Error: No .tex file specified and unable to auto-detect. {detail}")
+    raise MissingProjectFileError(
+        f"Error: No .tex file specified and unable to auto-detect. {detail}"
+    )
 
 
 def source_engine_directive(tex_file: str) -> str | None:
@@ -468,6 +477,13 @@ def check_bibliography(
     tex_path = os.fspath(tex_file)
     if not os.path.isfile(tex_path):
         return
+
+    if bib_files:
+        for bib_file in bib_files:
+            if not os.path.isfile(bib_file):
+                raise MissingProjectFileError(
+                    f"Error: Specified bibliography file '{bib_file}' not found"
+                )
 
     source = strip_tex_comments(read_source_file(tex_path))
     if not source_uses_bibliography(source):
@@ -509,7 +525,7 @@ def check_bibliography(
     if bib_files:
         for bib_file in bib_files:
             if not os.path.isfile(bib_file):
-                raise TexMiniError(
+                raise MissingProjectFileError(
                     f"Error: Specified bibliography file '{bib_file}' not found"
                 )
             if not is_referenced(bib_file):

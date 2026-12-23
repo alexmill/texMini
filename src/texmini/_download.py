@@ -15,7 +15,14 @@ from urllib.parse import urlsplit, urlunsplit
 from texmini import __version__
 
 from ._trace import span
-from .model import IntegrityError, OfflineError, TexMiniError
+from .model import (
+    DownloadError,
+    FailureKind,
+    IntegrityError,
+    InvalidArgumentsError,
+    OfflineError,
+    TexMiniError,
+)
 
 CHUNK_SIZE = 1024 * 1024
 DOWNLOAD_ATTEMPTS = 3
@@ -62,11 +69,11 @@ def _validate_download_url(url: str) -> None:
     parsed = urlsplit(url)
     scheme_ok = parsed.scheme.lower() == "https" or _allow_local_http(parsed)
     if not scheme_ok or not parsed.hostname:
-        raise TexMiniError(
+        raise InvalidArgumentsError(
             f"Error: texMini refuses a non-HTTPS download URL: {_safe_url(url)}"
         )
     if parsed.username is not None or parsed.password is not None:
-        raise TexMiniError(
+        raise InvalidArgumentsError(
             "Error: texMini refuses credentials in a download URL: "
             f"{_safe_url(url)}"
         )
@@ -188,7 +195,7 @@ def download(
         if isinstance(last_error, urllib.error.HTTPError)
         else getattr(last_error, "reason", last_error)
     )
-    raise TexMiniError(f"Error: Download failed for {_safe_url(url)}: {detail}")
+    raise DownloadError(f"Error: Download failed for {_safe_url(url)}: {detail}")
 
 
 def _expected_tlpdb_sha256_for_url(url: str) -> str | None:
@@ -202,7 +209,7 @@ def _expected_tlpdb_sha256_for_url(url: str) -> str | None:
         return expected_sha256
     # tlmgr retries the plain database if downloading or unpacking the XZ copy fails.
     if url_path.endswith(("/tlpkg/texlive.tlpdb", "/tlpkg/texlive.tlpdb.xz")):
-        raise TexMiniError(f"Error: Refusing unpinned TeX Live database: {_safe_url(url)}")
+        raise IntegrityError(f"Error: Refusing unpinned TeX Live database: {_safe_url(url)}")
     return None
 
 

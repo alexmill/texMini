@@ -18,7 +18,15 @@ Compile any existing LaTeX paper, thesis, or slide deck with one command. No 5 G
 | **Homebrew** *(tap)* | `brew install alexmill/tap/texmini` | macOS & Linux users outside Python/`uv` ([setup](docs/homebrew.md)) |
 | **Container** | `docker run --rm -v "${PWD}:/work" ghcr.io/alexmill/texmini:latest paper.tex` | Self-contained Linux environment or cross-OS byte-identity |
 
-Supported native platforms: macOS (Apple Silicon & x86-64), Linux glibc (x86-64 & ARM64), Linux musl (x86-64), and Windows (x86-64). macOS and Linux require host Perl (usually preinstalled); Windows uses TinyTeX's bundled Perl. Initial runtime footprint is ~300–350 MB under `~/.texmini`; delete `~/.texmini` to uninstall cleanly.
+### First-run footprint & uninstall
+
+| Item | Details |
+| --- | --- |
+| **Prerequisites** | macOS (ARM64/x86-64) & Linux (glibc/musl): host Perl (usually preinstalled). Windows x86-64: none (TinyTeX bundles Perl). |
+| **Initial download** | 53–74 MB compressed TinyTeX baseline (`tl-2026.08`) + 2.1 MB snapshot database + on-demand packages. |
+| **Disk footprint** | ~300–350 MB unpacked under `~/.texmini`; grows with installed packages and isolated views (`texmini cache info` / `clean`). |
+| **Network access** | Needed only to fetch uncached runtimes or packages; zero network under `--offline` or `--bundle`. |
+| **Uninstall** | Remove runtime data: `rm -rf ~/.texmini`. Remove CLI: `uv tool uninstall texmini` or `brew uninstall texmini`. |
 
 ## Quick start
 
@@ -37,6 +45,9 @@ texmini bundle --include-runtime paper.tex             # air-gapped offline arch
 texmini --json paper.tex                               # single JSON object on stdout
 texmini verify --json paper.tex                        # 0 verified, 1 mismatch, 2 error, 3 inconclusive
 ```
+
+> **Trust boundary (untrusted repositories):** Native builds and `texmini verify` execute project `latexmkrc` files (arbitrary Perl) with your user's permissions; build reproducibility is not execution isolation. For untrusted third-party papers, work in a disposable checkout without credentials and run inside a pinned container with networking disabled:
+> `texmini --container --locked --reproducible --bundle paper-texmini-bundle.tar paper.tex` (or `--offline`).
 
 ### Documentation map
 
@@ -137,6 +148,7 @@ Choosing real TeX Live comes with deliberate tradeoffs: unlike single-binary too
 | `TEXMINI_AUTO_INSTALL=false` | Disable adaptive package installation |
 | `TEXMINI_REPRODUCIBLE=true` | Enable deterministic PDF timestamps and host-leak checks |
 | `TEXMINI_REPOSITORY` | Override the pinned TeX Live `tlnet` repository URL (HTTPS) |
+| `TEXMINI_FALLBACK_REPOSITORIES` | Comma-separated fallback HTTPS mirror URLs (verified against the same digests) |
 | `TEXMINI_DOWNLOAD_CONCURRENCY` | Parallel archive fetch workers for locked views & bundles (default `6`, max `16`) |
 | `TEXMINI_TINYTEX_ROOT` / `TEXMINI_PACKAGE_MAP` | Override runtime or package-map path (default `~/.texmini/runtimes/<snapshot_id>/...`) |
 | `TEXMINI_STATE_DIR` | Override directory for locked views, caches, and package store |

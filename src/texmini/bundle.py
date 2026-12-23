@@ -39,7 +39,15 @@ from typing import Iterable, Mapping, Sequence
 
 from texmini import __version__
 
-from .model import IntegrityError, OfflineError, ProjectLock, TexMiniError
+from .model import (
+    FailureKind,
+    IntegrityError,
+    InvalidArgumentsError,
+    MissingProjectFileError,
+    OfflineError,
+    ProjectLock,
+    TexMiniError,
+)
 from .reporting import Reporter
 
 BUNDLE_SCHEMA_VERSION = 1
@@ -115,7 +123,7 @@ class BundleSource:
         if path.is_dir():
             return cls(path, "directory", _directory_members(path))
         if not path.exists():
-            raise TexMiniError(f"Error: Archival bundle not found: {path}")
+            raise MissingProjectFileError(f"Error: Archival bundle not found: {path}")
         try:
             handle = open(path, "rb")
         except OSError as error:
@@ -787,7 +795,8 @@ def create_bundle(
     if lock.tlpdb_sha256 is None:
         raise TexMiniError(
             "Error: texmini.lock does not pin tlpdb_sha256, so its packages cannot be "
-            "bundled verifiably. Regenerate the lockfile with `texmini --lock`."
+            "bundled verifiably. Regenerate the lockfile with `texmini --lock`.",
+            kind=FailureKind.LOCK_DRIFT,
         )
     default_manifest = load_runtime_manifest()
     manifest = resolve_snapshot_manifest(lock.snapshot_id, default_manifest)
@@ -796,12 +805,13 @@ def create_bundle(
         raise TexMiniError(
             f"Error: texmini.lock requires snapshot '{lock.snapshot_id}', but this "
             f"texMini provides '{default_manifest.snapshot_id}' (known snapshots: {known}). Run "
-            f"`uvx texmini=={lock.texmini_version} bundle ...` instead."
+            f"`uvx texmini=={lock.texmini_version} bundle ...` instead.",
+            kind=FailureKind.LOCK_DRIFT,
         )
     selected = sorted(set(platforms or [tinytex_platform_key()]))
     unknown = [key for key in selected if key not in PLATFORM_ARCHITECTURES]
     if unknown:
-        raise TexMiniError(
+        raise InvalidArgumentsError(
             f"Error: Unknown platform {unknown[0]}; choose from "
             f"{', '.join(sorted(PLATFORM_ARCHITECTURES))}."
         )

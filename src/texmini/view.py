@@ -42,7 +42,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Iterable, Mapping
 
-from .model import TexMiniError
+from .model import FailureKind, TexMiniError
 from .reporting import Reporter, run_command
 
 BASELINE_DIR_NAME = ".texmini-baseline"
@@ -601,11 +601,15 @@ def fetch_artifact(
     the digest while copying the bundled member.
     """
     if isinstance(source, str):
-        from .runtime import download
+        from .runtime import download_from_mirrors, fallback_repositories
 
-        download(
-            f"{source.rstrip('/')}/{relative}", destination, sha256,
+        download_from_mirrors(
+            source,
+            relative,
+            destination,
+            expected_sha256=sha256,
             expected_sha512=sha512,
+            fallbacks=fallback_repositories(),
         )
     else:
         source.fetch(relative, destination, sha256=sha256, sha512=sha512)
@@ -1155,7 +1159,8 @@ class LockDriftError(TexMiniError):
         self.drift = tuple(drift)
         super().__init__(
             f"Locked packages are unavailable at their locked revisions in snapshot "
-            f"'{lock.snapshot_id}': {', '.join(drift)}"
+            f"'{lock.snapshot_id}': {', '.join(drift)}",
+            kind=FailureKind.LOCK_DRIFT,
         )
 
 
@@ -1164,7 +1169,8 @@ def _drift_error(drift: list[str], lock) -> TexMiniError:
         f"Error: Managed runtime drifted from texmini.lock: {', '.join(drift)}. "
         f"Locked builds use the pristine TinyTeX baseline for snapshot "
         f"'{lock.snapshot_id}' plus packages from that snapshot; run "
-        "`texmini --lock <document.tex>` to update the lockfile."
+        "`texmini --lock <document.tex>` to update the lockfile.",
+        kind=FailureKind.LOCK_DRIFT,
     )
 
 

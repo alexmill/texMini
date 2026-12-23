@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Iterable, Mapping
 from texmini import __version__
 
 from ._trace import span
-from .model import TexMiniError
+from .model import DownloadError, IntegrityError, OfflineError, TexMiniError
 from .project import analyze_source_requirements, project_source_files, strip_tex_comments
 from .reporting import Reporter, run_command
 from .recovery import (
@@ -119,6 +119,7 @@ class RuntimeManifest:
     tlpdb_sha256: str | None = None
     tlpdb_path: str = DEFAULT_TLPDB_PATH
     asset_base_url: str | None = None
+    fallback_repositories: tuple[str, ...] = ()
     historical_snapshots: Mapping[str, "RuntimeManifest"] = MappingProxyType({})
 
     def __post_init__(self) -> None:
@@ -211,11 +212,22 @@ def _parse_snapshot_entry(
             if raw_asset_base is None
             else _validate_https_url(raw_asset_base, "asset_base_url", invalid)
         )
+        raw_fallbacks = data.get("fallback_repositories")
+        if raw_fallbacks is None:
+            parsed_fallbacks: tuple[str, ...] = ()
+        elif isinstance(raw_fallbacks, list):
+            parsed_fallbacks = tuple(
+                _validate_https_url(item, "fallback_repositories", invalid).rstrip("/")
+                for item in raw_fallbacks
+            )
+        else:
+            raise invalid("fallback_repositories must be a list of HTTPS URLs")
     else:
         snapshot_id = f"tl-{tinytex_version}"
         tlpdb_sha256 = None
         tlpdb_path = DEFAULT_TLPDB_PATH
         asset_base_url = None
+        parsed_fallbacks = ()
 
     raw_assets = data.get("assets")
     if not isinstance(raw_assets, dict) or set(raw_assets) != set(
@@ -251,6 +263,7 @@ def _parse_snapshot_entry(
         tlpdb_sha256=tlpdb_sha256,
         tlpdb_path=tlpdb_path,
         asset_base_url=asset_base_url,
+        fallback_repositories=parsed_fallbacks,
     )
 
 
@@ -295,6 +308,7 @@ def _parse_runtime_manifest(data: object) -> RuntimeManifest:
             tlpdb_sha256=primary.tlpdb_sha256,
             tlpdb_path=primary.tlpdb_path,
             asset_base_url=primary.asset_base_url,
+            fallback_repositories=primary.fallback_repositories,
             historical_snapshots=MappingProxyType(historical),
         )
 
@@ -334,6 +348,7 @@ def _parse_runtime_manifest(data: object) -> RuntimeManifest:
         tlpdb_sha256=primary.tlpdb_sha256,
         tlpdb_path=primary.tlpdb_path,
         asset_base_url=primary.asset_base_url,
+        fallback_repositories=primary.fallback_repositories,
         historical_snapshots=MappingProxyType(historical),
     )
 
@@ -383,6 +398,76 @@ def effective_repository(
         repo = (manifest or load_runtime_manifest()).repository
     _validate_download_url(repo)
     return repo.rstrip("/")
+
+
+def fallback_repositories(
+    manifest: RuntimeManifest | None = None,
+) -> tuple[str, ...]:
+    """Return validated fallback mirror URLs from env and manifest (in order)."""
+    from ._download import _validate_download_url
+
+    candidates: list[str] = []
+    env_fallbacks = os.environ.get("TEXMINI_FALLBACK_REPOSITORIES", "").strip()
+    if env_fallbacks:
+        for raw in env_fallbacks.split(","):
+            url = raw.strip()
+            if not url:
+                continue
+            _validate_download_url(url)
+            normalized = url.rstrip("/")
+            if normalized not in candidates:
+                candidates.append(normalized)
+    resolved_manifest = manifest if manifest is not None else load_runtime_manifest()
+    for url in resolved_manifest.fallback_repositories:
+        normalized = url.rstrip("/")
+        if normalized not in candidates:
+            candidates.append(normalized)
+    return tuple(candidates)
+
+
+def download_from_mirrors(
+    primary_repository: str,
+    relative: str,
+    destination: Path | str,
+    *,
+    expected_sha256: str | None = None,
+    expected_sha512: str | None = None,
+    fallbacks: tuple[str, ...] = (),
+) -> str:
+    """Download ``relative`` from ``primary_repository`` or verified fallback mirrors.
+
+    Every candidate mirror is checked against the exact same pinned digest.
+    Offline refusals fail immediately without trying fallbacks.
+    """
+    candidates: list[str] = []
+    for repo in (primary_repository, *fallbacks):
+        normalized = repo.rstrip("/")
+        if normalized and normalized not in candidates:
+            candidates.append(normalized)
+
+    last_error: TexMiniError | None = None
+    integrity_error: IntegrityError | None = None
+    for repo in candidates:
+        url = f"{repo}/{relative.lstrip('/')}"
+        try:
+            download(
+                url,
+                destination,
+                expected_sha256=expected_sha256,
+                expected_sha512=expected_sha512,
+            )
+            return repo
+        except OfflineError:
+            raise
+        except IntegrityError as error:
+            integrity_error = error
+            last_error = error
+        except DownloadError as error:
+            last_error = error
+    if integrity_error is not None:
+        raise integrity_error
+    assert last_error is not None
+    raise last_error
 
 
 def read_runtime_metadata(root: Path) -> dict[str, object] | None:
@@ -1193,10 +1278,21 @@ def verify_repository_tlpdb(
         with tempfile.TemporaryDirectory(prefix="texmini-tlpdb-") as temporary_directory:
             destination = Path(temporary_directory) / Path(tlpdb_path).name
             try:
-                download(url, destination, expected_sha256=expected_sha256)
+                download_from_mirrors(
+                    normalized_repo,
+                    tlpdb_path,
+                    destination,
+                    expected_sha256=expected_sha256,
+                    fallbacks=fallback_repositories(),
+                )
+            except IntegrityError as error:
+                raise IntegrityError(
+                    f"Error: Repository package database integrity check failed for {url} "
+                    f"(expected SHA-256 {expected_sha256})."
+                ) from error
             except TexMiniError as error:
                 if "SHA-256 integrity check failed" in str(error):
-                    raise TexMiniError(
+                    raise IntegrityError(
                         f"Error: Repository package database integrity check failed for {url} "
                         f"(expected SHA-256 {expected_sha256})."
                     ) from error

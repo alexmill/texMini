@@ -649,13 +649,25 @@ def _rebuild_in_container_staged(
 def _compare(result: VerifyResult, receipt: Receipt, rebuilt: Receipt, current_platform: str) -> VerifyResult:
     same_platform = receipt.container is not None or receipt.platform == current_platform
     result.platform["platform_checked"] = same_platform
+    pdf_matched = rebuilt.pdf_sha256 == receipt.pdf_sha256
     metadata = _metadata_mismatches(receipt, rebuilt, same_platform)
     if metadata:
+        result.checks["pdf_sha256"] = Check(
+            "pdf_sha256",
+            "pass" if pdf_matched else "fail",
+            receipt.pdf_sha256 if pdf_matched else f"{rebuilt.pdf_sha256} != {receipt.pdf_sha256}",
+        )
         result.mismatches.extend(metadata)
+        pdf_note = (
+            " (rebuilt PDF bytes matched the receipt's pdf_sha256)"
+            if pdf_matched
+            else " (rebuilt PDF bytes also differed)"
+        )
         return _fail(
             result, "receipt", "mismatch",
             "Not verified: the rebuild does not reproduce the receipt's "
             + ", ".join(m.field for m in metadata)
+            + pdf_note
             + ". The receipt was edited or written by a different setup. "
             + _regenerate_hint(result),
         )

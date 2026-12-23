@@ -12,8 +12,29 @@ ENGINE_ARGS = {
 MAX_INSTALL_ROUNDS = 20
 
 
+class FailureKind(str, Enum):
+    CEILING = "ceiling"
+    CONTAINER_PLATFORM = "container_platform"
+    CONTAINER_UNAVAILABLE = "container_unavailable"
+    DISABLED = "disabled"
+    DOWNLOAD_FAILED = "download_failed"
+    HERMETIC_VIOLATION = "hermetic_violation"
+    INCOMPLETE_PDF = "incomplete_pdf"
+    INSTALL_FAILED = "install_failed"
+    INTEGRITY = "integrity"
+    INVALID_ARGUMENTS = "invalid_arguments"
+    LOCK_DRIFT = "lock_drift"
+    MISSING_PROJECT_FILE = "missing_project_file"
+    ORDINARY = "ordinary"
+    RUNTIME_ERROR = "runtime_error"
+    UNIDENTIFIED = "unidentified"
+    UNMAPPED = "unmapped"
+
+
 class TexMiniError(Exception):
-    pass
+    def __init__(self, message: str = "", *, kind: FailureKind | None = None) -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 class IntegrityError(TexMiniError):
@@ -21,24 +42,36 @@ class IntegrityError(TexMiniError):
 
     The message names the exact artifact (file or bundle member)."""
 
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message, kind=FailureKind.INTEGRITY)
+
 
 class OfflineError(TexMiniError):
     """A download was attempted while texMini runs offline (--offline/--bundle)."""
 
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message, kind=FailureKind.DISABLED)
 
-class FailureKind(str, Enum):
-    CEILING = "ceiling"
-    CONTAINER_PLATFORM = "container_platform"
-    CONTAINER_UNAVAILABLE = "container_unavailable"
-    DISABLED = "disabled"
-    HERMETIC_VIOLATION = "hermetic_violation"
-    INCOMPLETE_PDF = "incomplete_pdf"
-    INSTALL_FAILED = "install_failed"
-    INTEGRITY = "integrity"
-    LOCK_DRIFT = "lock_drift"
-    ORDINARY = "ordinary"
-    UNIDENTIFIED = "unidentified"
-    UNMAPPED = "unmapped"
+
+class DownloadError(TexMiniError):
+    """A network transport or HTTP failure occurred while fetching an artifact."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message, kind=FailureKind.DOWNLOAD_FAILED)
+
+
+class InvalidArgumentsError(TexMiniError):
+    """The CLI invocation or option combination is invalid."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message, kind=FailureKind.INVALID_ARGUMENTS)
+
+
+class MissingProjectFileError(TexMiniError):
+    """A required project input file (.tex, .bib, or bundle path) is missing."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message, kind=FailureKind.MISSING_PROJECT_FILE)
 
 
 @dataclass(frozen=True)

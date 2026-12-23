@@ -2,9 +2,11 @@
 
 A paper's canonical artifact is its readable repository: data, analysis code, tracked results, `.tex` sources, and the environment closures `uv.lock` and `texmini.lock`. The PDF is a deterministic view of that repository. A **build receipt** records that view, and `texmini verify` checks it again on any machine.
 
-## Quick start: 10-line GitHub Actions workflow
+## Quick start: GitHub Actions workflow
 
-Drop this into `.github/workflows/verify-pdf.yml` to build and verify a locked paper on every pull request (for cross-OS byte-identity, record the receipt with `--container` and keep `ubuntu-24.04`):
+For a repository with a committed `texmini.lock`, `paper.receipt.json`, and `paper.pdf`, run **`texmini verify` directly**—never run an in-place build first. An in-place build uses the latest commit's `SOURCE_DATE_EPOCH` and would overwrite `paper.pdf` before `verify` checks `pdf_on_disk` against the receipt's recorded timestamp.
+
+Drop this into `.github/workflows/verify-pdf.yml` (pin the release that wrote the receipt, and match the receipt's runner platform or record the receipt with `--container` and keep `ubuntu-24.04`):
 
 ```yaml
 name: Verify PDF
@@ -15,11 +17,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uvx texmini --json --locked --reproducible paper.tex
-      - run: uvx texmini verify --json paper.tex
+      - run: uvx texmini==0.8.2 verify --json paper.tex
 ```
 
-Every nonzero exit from `texmini verify`—including `3` (`platform_mismatch` / inconclusive)—fails the job automatically. For a full data-to-PDF workflow with caching and a hashed analysis ledger, see [CI](#ci) below.
+Every nonzero exit from `texmini verify`—including `3` (`platform_mismatch` / inconclusive)—fails the job automatically.
+
+If a repository has `texmini.lock` but **no committed receipt** (compile-only CI), run:
+
+```yaml
+      - run: uvx texmini==0.8.2 --json --locked --reproducible paper.tex
+```
+
+For a full data-to-PDF workflow that regenerates upstream analysis outputs before PDF verification, see [`examples/reproducible-paper/verify-paper.yml`](../examples/reproducible-paper/verify-paper.yml) and [CI](#ci) below.
 
 ## Writing a receipt
 

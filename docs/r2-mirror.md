@@ -55,13 +55,16 @@ Before uploading, the script compares both copies of the database, verifies the 
 
 For canonical annual TeX Live freezes, sync directly from TUG's permanent `tlnet-final` historic archive (`--source rsync://tug.org/historic/systems/texlive/<YEAR>/tlnet-final/`). Because TUG preserves each year's `tlnet-final` indefinitely, any hosted Cloudflare R2 mirror acts as a fast, replaceable CDN cache rather than a single point of failure—and any lockfile pinned to that freeze can be replayed directly from a TUG mirror via `TEXMINI_REPOSITORY` or from a local archival bundle.
 
-## 3. Testing a self-hosted mirror
+## 3. Testing a self-hosted mirror & fallback mirrors
 
-Override the repository at runtime without rebuilding texMini:
+Override the primary repository at runtime without rebuilding texMini, or configure comma-separated fallback mirrors (every fallback is verified against the exact same `tlpdb_sha256` and SHA-512 container checksums):
 
 ```bash
 TEXMINI_REPOSITORY=https://tmnet.alexmiller.phd/snapshots/tl-2026.08/tlnet \
+TEXMINI_FALLBACK_REPOSITORIES=https://backup-mirror.example.org/snapshots/tl-2026.08/tlnet \
   texmini --locked --reproducible paper.tex
 ```
+
+Snapshot entries in `runtime_manifest.json` also accept an optional `"fallback_repositories": ["https://..."]` list for built-in mirror failover. If the primary mirror returns an HTTP error, times out, or serves corrupted bytes that fail digest verification, texMini rejects the bad response and tries each fallback mirror in order (while `--offline` / `--bundle` refuses all network fetches immediately).
 
 For long-term deposits that must outlive any mirror, export a project's locked closure with `texmini bundle`; its layout mirrors this bucket (`tlnet/` and `tinytex/`). See [Archival Bundles](archival-bundles.md).
