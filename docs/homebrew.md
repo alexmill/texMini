@@ -26,6 +26,6 @@ uv run python scripts/render_homebrew_formula.py \
 Copy `packaging/homebrew/texmini.rb` to `Formula/texmini.rb` in `alexmill/homebrew-tap`, or automate updates during GitHub Releases by setting two repository settings in `alexmill/texMini`:
 
 - Repository variable `HOMEBREW_TAP_REPO` (for example `alexmill/homebrew-tap`)
-- Repository secret `HOMEBREW_TAP_TOKEN` (fine-grained PAT with `contents: write` on the tap repository)
+- Repository secret `HOMEBREW_TAP_DEPLOY_KEY` (recommended: an Ed25519 SSH deploy key with write access scoped exclusively to the tap repository — never expires silently) or `HOMEBREW_TAP_TOKEN` (fine-grained PAT with `contents: write` on the tap repository)
 
 When `HOMEBREW_TAP_REPO` is unset, `.github/workflows/release.yml` skips the tap update step cleanly without affecting PyPI, GHCR, or GitHub Release publishing.

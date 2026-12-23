@@ -129,6 +129,7 @@ class HomebrewFormulaTest(unittest.TestCase):
         )
         self.assertIn("publish-homebrew:", workflow)
         self.assertIn("vars.HOMEBREW_TAP_REPO != ''", workflow)
+        self.assertIn("secrets.HOMEBREW_TAP_DEPLOY_KEY", workflow)
         self.assertIn("scripts/render_homebrew_formula.py", workflow)
 
 
